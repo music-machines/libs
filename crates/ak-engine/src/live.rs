@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
-use cadence_graph::Compiled;
+use daw_graph::Compiled;
 use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::Stats;

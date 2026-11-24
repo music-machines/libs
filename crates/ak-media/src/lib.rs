@@ -165,7 +165,7 @@ mod tests {
     use super::*;
 
     fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("cadence-media-{}-{name}", std::process::id()))
+        std::env::temp_dir().join(format!("daw-media-{}-{name}", std::process::id()))
     }
 
     fn write_wav(

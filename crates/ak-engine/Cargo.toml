@@ -1,5 +1,5 @@
 [package]
-name = "cadence-engine"
+name = "daw-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -7,6 +7,6 @@ license.workspace = true
 [dependencies]
 cpal.workspace = true
 anyhow.workspace = true
-cadence-dsp = { path = "../dsp" }
-cadence-graph = { path = "../graph" }
+daw-dsp = { path = "../dsp" }
+daw-graph = { path = "../graph" }
 rtrb = "0.3"

@@ -10,8 +10,8 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use anyhow::{anyhow, Result};
-use cadence_dsp::Sine;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use daw_dsp::Sine;
 
 /// Counters the audio thread updates and other threads read.
 #[derive(Default)]
@@ -249,7 +249,7 @@ pub struct LivePlayer {
 /// Later graphs are installed with `LivePlayer::graph.publish`.
 pub fn play_graph(
     cfg: &Config,
-    make: impl FnOnce(u32) -> Result<cadence_graph::Compiled>,
+    make: impl FnOnce(u32) -> Result<daw_graph::Compiled>,
 ) -> Result<LivePlayer> {
     let out = open_output(cfg)?;
     let stats = Arc::new(Stats::default());
