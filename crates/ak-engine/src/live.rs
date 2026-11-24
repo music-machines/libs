@@ -163,10 +163,11 @@ impl GraphPlayer {
         match (&mut self.current, self.transport.is_playing()) {
             (Some(graph), true) => {
                 let ch = self.channels;
+                let start = self.transport.position();
                 let mut done = 0;
                 while done < frames {
                     let n = (frames - done).min(graph.max_block());
-                    let Ok(buf) = graph.process(n) else {
+                    let Ok(buf) = graph.process_at(start + done as u64, n) else {
                         data[done * ch..].fill(0.0);
                         break;
                     };

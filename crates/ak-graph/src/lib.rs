@@ -39,6 +39,13 @@ impl Buf {
 /// Implementations must not allocate, lock, or block in `process`.
 pub trait Node: Send {
     fn process(&mut self, input: &Buf, output: &mut Buf, frames: usize);
+
+    /// Like `process`, but told where this block starts on the timeline (in
+    /// frames). Nodes whose output depends on the playhead (region players)
+    /// override this; the default ignores the position.
+    fn process_at(&mut self, _position: u64, input: &Buf, output: &mut Buf, frames: usize) {
+        self.process(input, output, frames);
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -144,8 +151,14 @@ impl Compiled {
         self.max_block
     }
 
-    /// Run one block. Returns the output node's buffer. Real-time safe.
+    /// Run one block with no timeline position (free-running sources only).
     pub fn process(&mut self, frames: usize) -> Result<&Buf, GraphError> {
+        self.process_at(0, frames)
+    }
+
+    /// Run one block that starts at `position` frames on the timeline.
+    /// Returns the output node's buffer. Real-time safe.
+    pub fn process_at(&mut self, position: u64, frames: usize) -> Result<&Buf, GraphError> {
         if frames > self.max_block {
             return Err(GraphError::BlockTooLarge);
         }
@@ -156,7 +169,7 @@ impl Compiled {
                 let (ins, outs) = (&mut self.ins, &self.outs);
                 ins[i].add(&outs[src], frames);
             }
-            self.nodes[i].process(&self.ins[i], &mut self.outs[i], frames);
+            self.nodes[i].process_at(position, &self.ins[i], &mut self.outs[i], frames);
         }
         Ok(&self.outs[self.output])
     }

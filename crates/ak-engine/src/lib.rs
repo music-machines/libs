@@ -241,17 +241,18 @@ pub struct LivePlayer {
     pub graph: live::GraphHandle,
 }
 
-/// Open the output device and run the graph returned by `make(sample_rate)`.
+/// Open the output device and run the graph returned by `make(sample_rate)`
+/// (it gets the device's rate so media can be resampled to match).
 /// Later graphs are installed with `LivePlayer::graph.publish`.
 pub fn play_graph(
     cfg: &Config,
-    make: impl FnOnce(u32) -> cadence_graph::Compiled,
+    make: impl FnOnce(u32) -> Result<cadence_graph::Compiled>,
 ) -> Result<LivePlayer> {
     let out = open_output(cfg)?;
     let stats = Arc::new(Stats::default());
     let (mut player, mut handle, transport) =
         live::channel(out.sample_rate, out.channels, stats.clone());
-    handle.publish(make(out.sample_rate));
+    handle.publish(make(out.sample_rate)?);
     transport.play();
     let stream = out.device.build_output_stream(
         &out.stream_cfg,
