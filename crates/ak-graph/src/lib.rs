@@ -6,6 +6,8 @@
 
 use std::collections::VecDeque;
 use std::fmt;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Arc;
 
 /// Planar stereo block.
 #[derive(Clone)]
@@ -221,5 +223,55 @@ impl Node for Bus {
     fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
         out.l[..frames].copy_from_slice(&input.l[..frames]);
         out.r[..frames].copy_from_slice(&input.r[..frames]);
+    }
+}
+
+/// Reads the loudest sample seen since the last `take`. Shared between the
+/// audio thread (which writes) and the UI (which reads), with no locks.
+#[derive(Clone, Default)]
+pub struct MeterHandle(Arc<AtomicU32>);
+
+impl MeterHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Raise the stored peak to at least `peak` (linear, non-negative).
+    /// Non-finite values are ignored. Real-time safe.
+    pub fn record(&self, peak: f32) {
+        // Non-negative floats order the same as their bit patterns, so an
+        // integer max is a float max.
+        if peak.is_finite() && peak >= 0.0 {
+            self.0.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Peak absolute sample value (linear) since the previous call, then reset.
+    pub fn take(&self) -> f32 {
+        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+    }
+}
+
+/// Passes audio through unchanged while recording its peak level.
+pub struct PeakMeter {
+    peak: MeterHandle,
+}
+
+impl PeakMeter {
+    pub fn new(handle: MeterHandle) -> Self {
+        Self { peak: handle }
+    }
+}
+
+impl Node for PeakMeter {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        let mut peak = 0.0f32;
+        for i in 0..frames {
+            let (l, r) = (input.l[i], input.r[i]);
+            out.l[i] = l;
+            out.r[i] = r;
+            peak = peak.max(l.abs()).max(r.abs());
+        }
+        self.peak.record(peak);
     }
 }
