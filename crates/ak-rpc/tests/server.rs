@@ -182,3 +182,43 @@ fn a_recorded_script_renders_the_same_audio_every_time() {
     assert!(renders[0].len() > 44, "wrote audio");
     assert_eq!(renders[0], renders[1]);
 }
+
+#[test]
+fn apply_reports_conflicts_and_invalid_edits_with_their_own_codes() {
+    let (sock, server) = start("apply");
+    let mut c = Client::connect(&sock);
+    let f = wav("apply.wav");
+    c.call(1, "add_audio", json!({"path": f, "start_beat": 0.0}));
+    let st = c.call(2, "get_state", json!(null));
+    let rev = st["result"]["state"]["revision"].as_u64().unwrap();
+    let tid = st["result"]["state"]["project"]["tracks"][0]["id"].clone();
+
+    let ok = c.call(
+        3,
+        "apply",
+        json!({"label": "quiet", "expected_revision": rev,
+               "commands": [{"SetTrackGain": {"id": tid, "gain": 0.4}}]}),
+    );
+    assert_eq!(ok["result"]["type"], "applied");
+    assert_eq!(ok["result"]["revision"], rev + 1);
+
+    // The same expected revision is now stale.
+    let stale = c.call(
+        4,
+        "apply",
+        json!({"label": "x", "expected_revision": rev,
+               "commands": [{"SetTrackGain": {"id": tid, "gain": 0.9}}]}),
+    );
+    assert_eq!(stale["error"]["code"], -32002);
+    assert_eq!(stale["error"]["data"]["current_revision"], rev + 1);
+
+    let invalid = c.call(
+        5,
+        "apply",
+        json!({"label": "x", "commands": [{"SetTrackGain": {"id": tid, "gain": -5.0}}]}),
+    );
+    assert_eq!(invalid["error"]["code"], -32003);
+
+    c.call(6, "shutdown", json!(null));
+    server.join().unwrap();
+}

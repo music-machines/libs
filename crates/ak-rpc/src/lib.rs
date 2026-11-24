@@ -16,7 +16,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
 use anyhow::Result;
-use daw_app::{App, Event, Request};
+use daw_app::{ApiError, App, Event, Request};
 use serde_json::{json, Value};
 
 const TICK: Duration = Duration::from_millis(33);
@@ -78,7 +78,16 @@ fn handle_line(app: &mut App, line: &str) -> (Option<Value>, bool) {
     };
     let reply = match app.handle(req) {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
-        Err(e) => error(id, -32000, e.to_string()),
+        Err(e) => match e.downcast_ref::<ApiError>() {
+            Some(api) => {
+                let mut v = error(id, api.code(), api.to_string());
+                if let ApiError::Conflict { current, .. } = api {
+                    v["error"]["data"] = json!({ "current_revision": current });
+                }
+                v
+            }
+            None => error(id, -32000, e.to_string()),
+        },
     };
     (Some(reply), false)
 }
