@@ -8,7 +8,10 @@ pub struct Sine {
 
 impl Sine {
     pub fn new(freq: f32, sample_rate: f32) -> Self {
-        Self { phase: 0.0, inc: freq / sample_rate }
+        Self {
+            phase: 0.0,
+            inc: freq / sample_rate,
+        }
     }
 
     pub fn set_freq(&mut self, freq: f32, sample_rate: f32) {

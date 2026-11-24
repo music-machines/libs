@@ -42,7 +42,13 @@ pub struct Config {
 
 impl Config {
     pub fn new() -> Self {
-        Self { host: None, buffer_frames: None, load: 0.0, freq: 440.0, gain: 0.1 }
+        Self {
+            host: None,
+            buffer_frames: None,
+            load: 0.0,
+            freq: 440.0,
+            gain: 0.1,
+        }
     }
 }
 

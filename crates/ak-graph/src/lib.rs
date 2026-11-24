@@ -16,7 +16,10 @@ pub struct Buf {
 
 impl Buf {
     fn new(n: usize) -> Self {
-        Self { l: vec![0.0; n], r: vec![0.0; n] }
+        Self {
+            l: vec![0.0; n],
+            r: vec![0.0; n],
+        }
     }
     fn clear(&mut self, n: usize) {
         self.l[..n].fill(0.0);
@@ -169,7 +172,10 @@ pub struct SineSource {
 
 impl SineSource {
     pub fn new(freq: f32, sample_rate: f32, gain: f32) -> Self {
-        Self { osc: cadence_dsp::Sine::new(freq, sample_rate), gain }
+        Self {
+            osc: cadence_dsp::Sine::new(freq, sample_rate),
+            gain,
+        }
     }
 }
 
