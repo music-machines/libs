@@ -101,6 +101,57 @@ fn spin_ns(ns: u64) {
     }
 }
 
+/// The audio-thread state and per-callback work. Kept separate from the device
+/// so it can be driven directly by tests (including allocation checks).
+pub struct Processor {
+    osc: Sine,
+    gain: f32,
+    load: f32,
+    channels: usize,
+    sample_rate: u32,
+    stats: Arc<Stats>,
+}
+
+impl Processor {
+    pub fn new(cfg: &Config, sample_rate: u32, channels: u16, stats: Arc<Stats>) -> Self {
+        Self {
+            osc: Sine::new(cfg.freq, sample_rate as f32),
+            gain: cfg.gain,
+            load: cfg.load,
+            channels: channels as usize,
+            sample_rate,
+            stats,
+        }
+    }
+
+    /// Fill one interleaved output buffer. Must not allocate, lock, or block.
+    pub fn process(&mut self, data: &mut [f32]) {
+        let t0 = Instant::now();
+        let frames = (data.len() / self.channels) as u64;
+        let period_ns = frames * 1_000_000_000 / self.sample_rate as u64;
+
+        for frame in data.chunks_mut(self.channels) {
+            frame.fill(self.osc.tick() * self.gain);
+        }
+        if self.load > 0.0 {
+            spin_ns((period_ns as f32 * self.load) as u64);
+        }
+
+        let dt = t0.elapsed().as_nanos() as u64;
+        let s = &self.stats;
+        s.callbacks.fetch_add(1, Ordering::Relaxed);
+        s.frames.fetch_add(frames, Ordering::Relaxed);
+        s.max_buffer.fetch_max(frames, Ordering::Relaxed);
+        s.max_cb_ns.fetch_max(dt, Ordering::Relaxed);
+        s.total_cb_ns.fetch_add(dt, Ordering::Relaxed);
+        if dt > period_ns {
+            s.overruns.fetch_add(1, Ordering::Relaxed);
+        } else if dt * 2 > period_ns {
+            s.near_misses.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 /// Open the output device and play a sine tone.
 pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
     let host = pick_host(cfg.host.as_deref())?;
@@ -123,38 +174,11 @@ pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
     }
 
     let stats = Arc::new(Stats::default());
-    let cb_stats = stats.clone();
-    let mut osc = Sine::new(cfg.freq, sample_rate as f32);
-    let gain = cfg.gain;
-    let load = cfg.load;
+    let mut proc = Processor::new(cfg, sample_rate, channels, stats.clone());
 
     let stream = device.build_output_stream(
         &stream_cfg,
-        move |data: &mut [f32], _| {
-            let t0 = Instant::now();
-            let frames = (data.len() / channels as usize) as u64;
-            let period_ns = frames * 1_000_000_000 / sample_rate as u64;
-
-            for frame in data.chunks_mut(channels as usize) {
-                frame.fill(osc.tick() * gain);
-            }
-            if load > 0.0 {
-                spin_ns((period_ns as f32 * load) as u64);
-            }
-
-            let dt = t0.elapsed().as_nanos() as u64;
-            let s = &cb_stats;
-            s.callbacks.fetch_add(1, Ordering::Relaxed);
-            s.frames.fetch_add(frames, Ordering::Relaxed);
-            s.max_buffer.fetch_max(frames, Ordering::Relaxed);
-            s.max_cb_ns.fetch_max(dt, Ordering::Relaxed);
-            s.total_cb_ns.fetch_add(dt, Ordering::Relaxed);
-            if dt > period_ns {
-                s.overruns.fetch_add(1, Ordering::Relaxed);
-            } else if dt * 2 > period_ns {
-                s.near_misses.fetch_add(1, Ordering::Relaxed);
-            }
-        },
+        move |data: &mut [f32], _| proc.process(data),
         |err| eprintln!("audio stream error: {err}"),
         None,
     )?;
