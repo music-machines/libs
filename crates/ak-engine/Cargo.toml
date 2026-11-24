@@ -8,3 +8,5 @@ license.workspace = true
 cpal.workspace = true
 anyhow.workspace = true
 cadence-dsp = { path = "../dsp" }
+cadence-graph = { path = "../graph" }
+rtrb = "0.3"

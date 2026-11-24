@@ -3,6 +3,8 @@
 //! Rules for anything running inside the callback: no allocation, no locks,
 //! no syscalls. Cross-thread state goes through atomics.
 
+pub mod live;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
@@ -26,6 +28,22 @@ pub struct Stats {
     pub near_misses: AtomicU64,
     /// Sum of callback times, for averaging.
     pub total_cb_ns: AtomicU64,
+}
+
+impl Stats {
+    /// Record one callback. Atomics only, so this is real-time safe.
+    pub fn record(&self, frames: u64, dt_ns: u64, period_ns: u64) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.frames.fetch_add(frames, Ordering::Relaxed);
+        self.max_buffer.fetch_max(frames, Ordering::Relaxed);
+        self.max_cb_ns.fetch_max(dt_ns, Ordering::Relaxed);
+        self.total_cb_ns.fetch_add(dt_ns, Ordering::Relaxed);
+        if dt_ns > period_ns {
+            self.overruns.fetch_add(1, Ordering::Relaxed);
+        } else if dt_ns * 2 > period_ns {
+            self.near_misses.fetch_add(1, Ordering::Relaxed);
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default)]
@@ -144,22 +162,19 @@ impl Processor {
         }
 
         let dt = t0.elapsed().as_nanos() as u64;
-        let s = &self.stats;
-        s.callbacks.fetch_add(1, Ordering::Relaxed);
-        s.frames.fetch_add(frames, Ordering::Relaxed);
-        s.max_buffer.fetch_max(frames, Ordering::Relaxed);
-        s.max_cb_ns.fetch_max(dt, Ordering::Relaxed);
-        s.total_cb_ns.fetch_add(dt, Ordering::Relaxed);
-        if dt > period_ns {
-            s.overruns.fetch_add(1, Ordering::Relaxed);
-        } else if dt * 2 > period_ns {
-            s.near_misses.fetch_add(1, Ordering::Relaxed);
-        }
+        self.stats.record(frames, dt, period_ns);
     }
 }
 
-/// Open the output device and play a sine tone.
-pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
+struct Output {
+    host_id: String,
+    device: cpal::Device,
+    stream_cfg: cpal::StreamConfig,
+    sample_rate: u32,
+    channels: u16,
+}
+
+fn open_output(cfg: &Config) -> Result<Output> {
     let host = pick_host(cfg.host.as_deref())?;
     let device = host
         .default_output_device()
@@ -173,32 +188,83 @@ pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
     }
     let sample_rate = supported.sample_rate().0;
     let channels = supported.channels();
-
-    let mut stream_cfg: cpal::StreamConfig = supported.clone().into();
+    let mut stream_cfg: cpal::StreamConfig = supported.into();
     if let Some(n) = cfg.buffer_frames {
         stream_cfg.buffer_size = cpal::BufferSize::Fixed(n);
     }
+    Ok(Output {
+        host_id: format!("{:?}", host.id()),
+        device,
+        stream_cfg,
+        sample_rate,
+        channels,
+    })
+}
 
+impl Output {
+    fn info(&self, cfg: &Config) -> DeviceInfo {
+        DeviceInfo {
+            host: self.host_id.clone(),
+            name: self.device.name().unwrap_or_default(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            buffer_frames: cfg.buffer_frames,
+        }
+    }
+}
+
+/// Open the output device and play a sine tone.
+pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
+    let out = open_output(cfg)?;
     let stats = Arc::new(Stats::default());
-    let mut proc = Processor::new(cfg, sample_rate, channels, stats.clone());
-
-    let stream = device.build_output_stream(
-        &stream_cfg,
+    let mut proc = Processor::new(cfg, out.sample_rate, out.channels, stats.clone());
+    let stream = out.device.build_output_stream(
+        &out.stream_cfg,
         move |data: &mut [f32], _| proc.process(data),
         |err| eprintln!("audio stream error: {err}"),
         None,
     )?;
     stream.play()?;
-
     Ok(TonePlayer {
         _stream: stream,
-        info: DeviceInfo {
-            host: format!("{:?}", host.id()),
-            name: device.name().unwrap_or_default(),
-            sample_rate,
-            channels,
-            buffer_frames: cfg.buffer_frames,
-        },
+        info: out.info(cfg),
         stats,
+    })
+}
+
+/// A live stream running a render graph that can be replaced while playing.
+pub struct LivePlayer {
+    _stream: cpal::Stream,
+    pub info: DeviceInfo,
+    pub stats: Arc<Stats>,
+    pub transport: Arc<live::Transport>,
+    pub graph: live::GraphHandle,
+}
+
+/// Open the output device and run the graph returned by `make(sample_rate)`.
+/// Later graphs are installed with `LivePlayer::graph.publish`.
+pub fn play_graph(
+    cfg: &Config,
+    make: impl FnOnce(u32) -> cadence_graph::Compiled,
+) -> Result<LivePlayer> {
+    let out = open_output(cfg)?;
+    let stats = Arc::new(Stats::default());
+    let (mut player, mut handle, transport) =
+        live::channel(out.sample_rate, out.channels, stats.clone());
+    handle.publish(make(out.sample_rate));
+    transport.play();
+    let stream = out.device.build_output_stream(
+        &out.stream_cfg,
+        move |data: &mut [f32], _| player.process(data),
+        |err| eprintln!("audio stream error: {err}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok(LivePlayer {
+        _stream: stream,
+        info: out.info(cfg),
+        stats,
+        transport,
+        graph: handle,
     })
 }
