@@ -54,6 +54,8 @@ pub struct Config {
     pub buffer_frames: Option<u32>,
     /// Synthetic DSP load as a fraction of the buffer period (0.0..), for stress testing.
     pub load: f32,
+    /// For `play_graph`: leave the transport paused until told to play.
+    pub start_paused: bool,
     pub freq: f32,
     pub gain: f32,
 }
@@ -64,6 +66,7 @@ impl Config {
             host: None,
             buffer_frames: None,
             load: 0.0,
+            start_paused: false,
             freq: 440.0,
             gain: 0.1,
         }
@@ -253,7 +256,9 @@ pub fn play_graph(
     let (mut player, mut handle, transport) =
         live::channel(out.sample_rate, out.channels, stats.clone());
     handle.publish(make(out.sample_rate)?);
-    transport.play();
+    if !cfg.start_paused {
+        transport.play();
+    }
     let stream = out.device.build_output_stream(
         &out.stream_cfg,
         move |data: &mut [f32], _| player.process(data),
