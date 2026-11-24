@@ -1,0 +1,206 @@
+//! Render graph: built on a non-RT thread, executed on the audio thread.
+//!
+//! `GraphBuilder` is the editable form. `compile` validates it (cycle check),
+//! topologically sorts it, and pre-allocates every buffer. `Compiled::process`
+//! then runs with no allocation, locking, or blocking.
+
+use std::collections::VecDeque;
+use std::fmt;
+
+/// Planar stereo block.
+#[derive(Clone)]
+pub struct Buf {
+    pub l: Vec<f32>,
+    pub r: Vec<f32>,
+}
+
+impl Buf {
+    fn new(n: usize) -> Self {
+        Self { l: vec![0.0; n], r: vec![0.0; n] }
+    }
+    fn clear(&mut self, n: usize) {
+        self.l[..n].fill(0.0);
+        self.r[..n].fill(0.0);
+    }
+    fn add(&mut self, other: &Buf, n: usize) {
+        for (d, s) in self.l[..n].iter_mut().zip(&other.l[..n]) {
+            *d += *s;
+        }
+        for (d, s) in self.r[..n].iter_mut().zip(&other.r[..n]) {
+            *d += *s;
+        }
+    }
+}
+
+/// A processing unit. `input` is the sum of all upstream outputs (silence for sources).
+/// Implementations must not allocate, lock, or block in `process`.
+pub trait Node: Send {
+    fn process(&mut self, input: &Buf, output: &mut Buf, frames: usize);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct NodeId(usize);
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum GraphError {
+    Cycle,
+    UnknownNode,
+    BlockTooLarge,
+}
+
+impl fmt::Display for GraphError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            GraphError::Cycle => write!(f, "graph contains a cycle"),
+            GraphError::UnknownNode => write!(f, "edge refers to an unknown node"),
+            GraphError::BlockTooLarge => write!(f, "block larger than compiled maximum"),
+        }
+    }
+}
+impl std::error::Error for GraphError {}
+
+#[derive(Default)]
+pub struct GraphBuilder {
+    nodes: Vec<Box<dyn Node>>,
+    edges: Vec<(usize, usize)>,
+}
+
+impl GraphBuilder {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn add(&mut self, node: impl Node + 'static) -> NodeId {
+        self.nodes.push(Box::new(node));
+        NodeId(self.nodes.len() - 1)
+    }
+
+    /// Route `from`'s output into `to`'s input.
+    pub fn connect(&mut self, from: NodeId, to: NodeId) {
+        self.edges.push((from.0, to.0));
+    }
+
+    /// Validate, sort, and allocate. `output` is the node whose result is the graph output.
+    pub fn compile(self, output: NodeId, max_block: usize) -> Result<Compiled, GraphError> {
+        let n = self.nodes.len();
+        if output.0 >= n || self.edges.iter().any(|&(a, b)| a >= n || b >= n) {
+            return Err(GraphError::UnknownNode);
+        }
+
+        // Kahn's algorithm.
+        let mut indeg = vec![0usize; n];
+        let mut adj = vec![Vec::new(); n];
+        for &(a, b) in &self.edges {
+            adj[a].push(b);
+            indeg[b] += 1;
+        }
+        let mut q: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        while let Some(i) = q.pop_front() {
+            order.push(i);
+            for &j in &adj[i] {
+                indeg[j] -= 1;
+                if indeg[j] == 0 {
+                    q.push_back(j);
+                }
+            }
+        }
+        if order.len() != n {
+            return Err(GraphError::Cycle);
+        }
+
+        let mut inputs_of = vec![Vec::new(); n];
+        for &(a, b) in &self.edges {
+            inputs_of[b].push(a);
+        }
+
+        Ok(Compiled {
+            nodes: self.nodes,
+            order,
+            inputs_of,
+            ins: (0..n).map(|_| Buf::new(max_block)).collect(),
+            outs: (0..n).map(|_| Buf::new(max_block)).collect(),
+            output: output.0,
+            max_block,
+        })
+    }
+}
+
+pub struct Compiled {
+    nodes: Vec<Box<dyn Node>>,
+    order: Vec<usize>,
+    inputs_of: Vec<Vec<usize>>,
+    ins: Vec<Buf>,
+    outs: Vec<Buf>,
+    output: usize,
+    max_block: usize,
+}
+
+impl Compiled {
+    pub fn max_block(&self) -> usize {
+        self.max_block
+    }
+
+    /// Run one block. Returns the output node's buffer. Real-time safe.
+    pub fn process(&mut self, frames: usize) -> Result<&Buf, GraphError> {
+        if frames > self.max_block {
+            return Err(GraphError::BlockTooLarge);
+        }
+        for &i in &self.order {
+            self.ins[i].clear(frames);
+            for &src in &self.inputs_of[i] {
+                // `src` precedes `i` in topological order, so its output is final.
+                let (ins, outs) = (&mut self.ins, &self.outs);
+                ins[i].add(&outs[src], frames);
+            }
+            self.nodes[i].process(&self.ins[i], &mut self.outs[i], frames);
+        }
+        Ok(&self.outs[self.output])
+    }
+}
+
+// ---- Built-in nodes ----
+
+/// Sine source, same signal on both channels.
+pub struct SineSource {
+    osc: cadence_dsp::Sine,
+    gain: f32,
+}
+
+impl SineSource {
+    pub fn new(freq: f32, sample_rate: f32, gain: f32) -> Self {
+        Self { osc: cadence_dsp::Sine::new(freq, sample_rate), gain }
+    }
+}
+
+impl Node for SineSource {
+    fn process(&mut self, _in: &Buf, out: &mut Buf, frames: usize) {
+        for i in 0..frames {
+            let s = self.osc.tick() * self.gain;
+            out.l[i] = s;
+            out.r[i] = s;
+        }
+    }
+}
+
+/// Constant gain.
+pub struct Gain(pub f32);
+
+impl Node for Gain {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        for i in 0..frames {
+            out.l[i] = input.l[i] * self.0;
+            out.r[i] = input.r[i] * self.0;
+        }
+    }
+}
+
+/// Passes the summed input through (use as a bus or master).
+pub struct Bus;
+
+impl Node for Bus {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        out.l[..frames].copy_from_slice(&input.l[..frames]);
+        out.r[..frames].copy_from_slice(&input.r[..frames]);
+    }
+}
