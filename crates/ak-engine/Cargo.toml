@@ -1,0 +1,10 @@
+[package]
+name = "cadence-engine"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+cpal.workspace = true
+anyhow.workspace = true
+cadence-dsp = { path = "../dsp" }
