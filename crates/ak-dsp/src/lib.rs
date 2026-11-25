@@ -144,6 +144,64 @@ impl Biquad {
     }
 }
 
+/// Stereo-linked feed-forward compressor. Gain reduction is computed in dB
+/// from the louder channel and smoothed with separate attack and release.
+#[derive(Clone, Copy, Debug)]
+pub struct Compressor {
+    threshold_db: f32,
+    slope: f32,
+    makeup_db: f32,
+    attack: f32,
+    release: f32,
+    reduction_db: f32,
+}
+
+impl Compressor {
+    pub fn new(
+        threshold_db: f32,
+        ratio: f32,
+        attack_ms: f32,
+        release_ms: f32,
+        makeup_db: f32,
+        sample_rate: f32,
+    ) -> Self {
+        let coef = |ms: f32| (-1.0 / (ms.max(0.01) * 0.001 * sample_rate)).exp();
+        Self {
+            threshold_db,
+            slope: 1.0 - 1.0 / ratio.max(1.0),
+            makeup_db,
+            attack: coef(attack_ms),
+            release: coef(release_ms),
+            reduction_db: 0.0,
+        }
+    }
+
+    /// Take `other`'s settings but keep the current gain reduction (no jump).
+    pub fn retune(&mut self, other: &Compressor) {
+        let keep = self.reduction_db;
+        *self = *other;
+        self.reduction_db = keep;
+    }
+
+    pub fn reset(&mut self) {
+        self.reduction_db = 0.0;
+    }
+
+    #[inline]
+    pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
+        let level_db = 20.0 * (l.abs().max(r.abs()) + 1e-9).log10();
+        let target = (level_db - self.threshold_db).max(0.0) * self.slope;
+        let c = if target > self.reduction_db {
+            self.attack
+        } else {
+            self.release
+        };
+        self.reduction_db = c * self.reduction_db + (1.0 - c) * target;
+        let g = 10f32.powf((self.makeup_db - self.reduction_db) / 20.0);
+        (l * g, r * g)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -210,5 +268,27 @@ mod tests {
         assert!((rms_after(lo, 50.0) - boost).abs() < 0.05);
         let hi = Biquad::new(FilterKind::HighShelf, 1000.0, 0.707, 6.0, 48_000.0);
         assert!((rms_after(hi, 12_000.0) - boost).abs() < 0.05);
+    }
+
+    #[test]
+    fn compressor_reduces_above_threshold_only() {
+        // 0 dBFS steady level, -20 dB threshold, 4:1 -> 15 dB of reduction.
+        let mut c = Compressor::new(-20.0, 4.0, 1.0, 50.0, 0.0, 48_000.0);
+        let mut out = 0.0;
+        for _ in 0..48_000 {
+            out = c.tick(1.0, 1.0).0;
+        }
+        assert!((out - 10f32.powf(-15.0 / 20.0)).abs() < 0.005, "got {out}");
+        // A quiet signal (-40 dB) passes untouched, and makeup adds gain.
+        let mut q = Compressor::new(-20.0, 4.0, 1.0, 50.0, 6.0, 48_000.0);
+        let y = q.tick(0.01, 0.01).0;
+        assert!((y / 0.01 - 10f32.powf(6.0 / 20.0)).abs() < 1e-3);
+    }
+
+    #[test]
+    fn compressor_attack_is_gradual() {
+        let mut c = Compressor::new(-20.0, 8.0, 20.0, 100.0, 0.0, 48_000.0);
+        let first = c.tick(1.0, 1.0).0;
+        assert!(first > 0.9, "attack lets the first sample through: {first}");
     }
 }
