@@ -120,6 +120,21 @@ impl Biquad {
         }
     }
 
+    /// Take `other`'s coefficients but keep this filter's memory, so changing a
+    /// parameter while audio runs does not click. Real-time safe.
+    pub fn retune(&mut self, other: &Biquad) {
+        self.b0 = other.b0;
+        self.b1 = other.b1;
+        self.b2 = other.b2;
+        self.a1 = other.a1;
+        self.a2 = other.a2;
+    }
+
+    pub fn reset(&mut self) {
+        self.z1 = 0.0;
+        self.z2 = 0.0;
+    }
+
     #[inline]
     pub fn tick(&mut self, x: f32) -> f32 {
         let y = self.b0 * x + self.z1;
