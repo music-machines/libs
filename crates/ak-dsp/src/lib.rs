@@ -29,6 +29,106 @@ impl Sine {
     }
 }
 
+/// Which response a [`Biquad`] has.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FilterKind {
+    LowPass,
+    HighPass,
+    /// Bell: boosts or cuts `gain_db` around the centre frequency.
+    Peak,
+    LowShelf,
+    HighShelf,
+}
+
+/// Second-order IIR filter (RBJ cookbook), transposed direct form II.
+/// Coefficients are computed off the audio thread; `process` never allocates.
+#[derive(Clone, Copy, Debug)]
+pub struct Biquad {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    z1: f32,
+    z2: f32,
+}
+
+impl Biquad {
+    pub fn new(kind: FilterKind, freq: f32, q: f32, gain_db: f32, sample_rate: f32) -> Self {
+        let freq = freq.clamp(10.0, sample_rate * 0.49);
+        let q = q.max(0.05);
+        let a = 10f32.powf(gain_db / 40.0);
+        let w = std::f32::consts::TAU * freq / sample_rate;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin / (2.0 * q);
+        let (b0, b1, b2, a0, a1, a2) = match kind {
+            FilterKind::LowPass => (
+                (1.0 - cos) / 2.0,
+                1.0 - cos,
+                (1.0 - cos) / 2.0,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
+            FilterKind::HighPass => (
+                (1.0 + cos) / 2.0,
+                -(1.0 + cos),
+                (1.0 + cos) / 2.0,
+                1.0 + alpha,
+                -2.0 * cos,
+                1.0 - alpha,
+            ),
+            FilterKind::Peak => (
+                1.0 + alpha * a,
+                -2.0 * cos,
+                1.0 - alpha * a,
+                1.0 + alpha / a,
+                -2.0 * cos,
+                1.0 - alpha / a,
+            ),
+            FilterKind::LowShelf => {
+                let t = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) - (a - 1.0) * cos + t),
+                    2.0 * a * ((a - 1.0) - (a + 1.0) * cos),
+                    a * ((a + 1.0) - (a - 1.0) * cos - t),
+                    (a + 1.0) + (a - 1.0) * cos + t,
+                    -2.0 * ((a - 1.0) + (a + 1.0) * cos),
+                    (a + 1.0) + (a - 1.0) * cos - t,
+                )
+            }
+            FilterKind::HighShelf => {
+                let t = 2.0 * a.sqrt() * alpha;
+                (
+                    a * ((a + 1.0) + (a - 1.0) * cos + t),
+                    -2.0 * a * ((a - 1.0) + (a + 1.0) * cos),
+                    a * ((a + 1.0) + (a - 1.0) * cos - t),
+                    (a + 1.0) - (a - 1.0) * cos + t,
+                    2.0 * ((a - 1.0) - (a + 1.0) * cos),
+                    (a + 1.0) - (a - 1.0) * cos - t,
+                )
+            }
+        };
+        Self {
+            b0: b0 / a0,
+            b1: b1 / a0,
+            b2: b2 / a0,
+            a1: a1 / a0,
+            a2: a2 / a0,
+            z1: 0.0,
+            z2: 0.0,
+        }
+    }
+
+    #[inline]
+    pub fn tick(&mut self, x: f32) -> f32 {
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -51,5 +151,49 @@ mod tests {
         for (a, b) in first.iter().zip(&second) {
             assert!((a - b).abs() < 1e-3);
         }
+    }
+
+    fn rms_after(mut f: Biquad, freq: f32) -> f32 {
+        let sr = 48_000.0;
+        let mut osc = Sine::new(freq, sr);
+        let mut sum = 0.0;
+        for i in 0..48_000 {
+            let y = f.tick(osc.tick());
+            if i >= 24_000 {
+                sum += y * y;
+            }
+        }
+        (sum / 24_000.0).sqrt() * std::f32::consts::SQRT_2
+    }
+
+    #[test]
+    fn lowpass_passes_low_and_cuts_high() {
+        let mk = || Biquad::new(FilterKind::LowPass, 1000.0, 0.707, 0.0, 48_000.0);
+        assert!((rms_after(mk(), 100.0) - 1.0).abs() < 0.02);
+        assert!(rms_after(mk(), 8000.0) < 0.05);
+    }
+
+    #[test]
+    fn highpass_cuts_low() {
+        let mk = || Biquad::new(FilterKind::HighPass, 1000.0, 0.707, 0.0, 48_000.0);
+        assert!(rms_after(mk(), 100.0) < 0.05);
+        assert!((rms_after(mk(), 8000.0) - 1.0).abs() < 0.02);
+    }
+
+    #[test]
+    fn peak_gain_applies_at_centre_only() {
+        let mk = || Biquad::new(FilterKind::Peak, 1000.0, 1.0, 6.0, 48_000.0);
+        let boost = 10f32.powf(6.0 / 20.0);
+        assert!((rms_after(mk(), 1000.0) - boost).abs() < 0.03);
+        assert!((rms_after(mk(), 100.0) - 1.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn shelves_apply_their_gain_far_from_the_corner() {
+        let boost = 10f32.powf(6.0 / 20.0);
+        let lo = Biquad::new(FilterKind::LowShelf, 1000.0, 0.707, 6.0, 48_000.0);
+        assert!((rms_after(lo, 50.0) - boost).abs() < 0.05);
+        let hi = Biquad::new(FilterKind::HighShelf, 1000.0, 0.707, 6.0, 48_000.0);
+        assert!((rms_after(hi, 12_000.0) - boost).abs() < 0.05);
     }
 }
