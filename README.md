@@ -5,9 +5,12 @@ and nothing is published to crates.io or npm.
 
 | Crate | Contents |
 |---|---|
+| `ak-core` | `AudioClip`, the `SampleSource` trait, waveform peak pyramids |
+| `ak-playback` | Render graph node that plays clips placed on a timeline |
+| `ak-testing` | Allocation counter for audio-thread tests |
 | `ak-dsp` | Allocation-free DSP primitives: oscillator, biquad, compressor |
 | `ak-graph` | Real-time render graph. `Node` is the block processing interface |
-| `ak-media` | Decoding through Symphonia into in-memory stereo clips |
+| `ak-media` | Decoding through Symphonia into in-memory stereo clips, band-limited resampling, ffmpeg encoding, content-addressed asset store |
 | `ak-engine` | Device output through cpal, transport, wait-free graph swap |
 | `ak-rpc` | Line-delimited JSON-RPC server over stdio or a unix socket |
 

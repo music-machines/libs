@@ -1,4 +1,5 @@
-//! Audio file decoding into in-memory stereo clips.
+//! Audio files: decoding into in-memory stereo clips, sample rate conversion,
+//! encoding, and a content-addressed asset store.
 //!
 //! First slice: whole files are decoded up front. Streaming from disk (so long
 //! files don't live in RAM) comes later; the `AudioClip` API is what graph
@@ -18,36 +19,31 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-pub use ak_core::{AudioClip, SampleSource};
+mod encode;
+mod resample;
+mod store;
 
-/// Linear-interpolation resample. Good enough to get sessions playing at the
-/// right pitch; a proper band-limited resampler replaces it later.
-pub fn resample(clip: &AudioClip, target: u32) -> AudioClip {
-    if target == clip.sample_rate || clip.l.is_empty() {
-        return AudioClip {
-            sample_rate: target,
-            ..clip.clone()
-        };
-    }
-    let ratio = clip.sample_rate as f64 / target as f64;
-    let out_len = (clip.frames() as f64 / ratio).round() as usize;
-    let lerp = |src: &[f32], i: usize| {
-        let pos = i as f64 * ratio;
-        let k = pos as usize;
-        let frac = (pos - k as f64) as f32;
-        let a = src[k.min(src.len() - 1)];
-        let b = src[(k + 1).min(src.len() - 1)];
-        a + (b - a) * frac
-    };
-    AudioClip {
-        sample_rate: target,
-        l: (0..out_len).map(|i| lerp(&clip.l, i)).collect(),
-        r: (0..out_len).map(|i| lerp(&clip.r, i)).collect(),
-    }
+pub use ak_core::{AudioClip, SampleSource};
+pub use encode::{encode, Format};
+pub use resample::resample;
+pub use store::{AssetId, AssetStore};
+
+/// A decoded file, plus what the stereo clip no longer shows.
+#[derive(Debug)]
+pub struct Decoded {
+    pub clip: AudioClip,
+    /// Channels in the source file.
+    pub channels: usize,
 }
 
 /// Decode any format Symphonia supports (WAV, AIFF, FLAC, MP3, Ogg Vorbis, ...).
 pub fn load(path: impl AsRef<Path>) -> Result<AudioClip> {
+    Ok(load_limited(path, u64::MAX)?.clip)
+}
+
+/// Like [`load`], but give up as soon as the audio passes `max_frames`, so an
+/// untrusted file (a small, highly compressed one, say) cannot exhaust memory.
+pub fn load_limited(path: impl AsRef<Path>, max_frames: u64) -> Result<Decoded> {
     let path = path.as_ref();
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -76,6 +72,7 @@ pub fn load(path: impl AsRef<Path>) -> Result<AudioClip> {
         symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
 
     let (mut l, mut r) = (Vec::new(), Vec::new());
+    let mut channels = 0;
     let mut sbuf: Option<SampleBuffer<f32>> = None;
     loop {
         let packet = match format.next_packet() {
@@ -95,9 +92,16 @@ pub fn load(path: impl AsRef<Path>) -> Result<AudioClip> {
                     SampleBuffer::<f32>::new(decoded.capacity() as u64, spec)
                 });
                 sb.copy_interleaved_ref(decoded);
+                channels = channels.max(ch);
                 for frame in sb.samples().chunks(ch) {
                     l.push(frame[0]);
                     r.push(if ch > 1 { frame[1] } else { frame[0] });
+                }
+                if l.len() as u64 > max_frames {
+                    return Err(anyhow!(
+                        "{} is longer than the limit of {max_frames} frames",
+                        path.display()
+                    ));
                 }
             }
             Err(SymError::DecodeError(_)) => continue, // skip a corrupt packet
@@ -107,7 +111,10 @@ pub fn load(path: impl AsRef<Path>) -> Result<AudioClip> {
     if l.is_empty() {
         return Err(anyhow!("{} contains no audio", path.display()));
     }
-    Ok(AudioClip { sample_rate, l, r })
+    Ok(Decoded {
+        clip: AudioClip { sample_rate, l, r },
+        channels,
+    })
 }
 
 /// Decoded clips keyed by the string a `Region::media` refers to.
@@ -138,7 +145,7 @@ impl MediaLibrary {
         path: impl AsRef<Path>,
         sample_rate: u32,
     ) -> Result<Arc<AudioClip>> {
-        let clip = resample(&load(path)?, sample_rate);
+        let clip = resample(&load(path)?, sample_rate)?;
         Ok(self.insert(key, clip))
     }
 }
@@ -214,36 +221,5 @@ mod tests {
         std::fs::write(&p, b"this is not audio").unwrap();
         assert!(load(&p).is_err());
         assert!(load(tmp("does-not-exist.wav")).is_err());
-    }
-
-    #[test]
-    fn resampling_preserves_duration_and_pitch() {
-        let sr = 24_000;
-        let clip = AudioClip {
-            sample_rate: sr,
-            l: (0..sr as usize)
-                .map(|i| (i as f32 / sr as f32 * 1000.0 * std::f32::consts::TAU).sin())
-                .collect(),
-            r: vec![0.0; sr as usize],
-        };
-        let up = resample(&clip, 48_000);
-        assert_eq!(up.sample_rate, 48_000);
-        assert_eq!(up.frames(), 48_000);
-        // Count rising zero crossings: 1 kHz for 1 s should give ~1000.
-        let crossings =
-            up.l.windows(2)
-                .filter(|w| w[0] < 0.0 && w[1] >= 0.0)
-                .count();
-        assert!((crossings as i32 - 1000).abs() <= 2, "got {crossings}");
-    }
-
-    #[test]
-    fn resampling_to_same_rate_is_identity() {
-        let clip = AudioClip {
-            sample_rate: 48_000,
-            l: vec![0.1, 0.2],
-            r: vec![0.3, 0.4],
-        };
-        assert_eq!(resample(&clip, 48_000), clip);
     }
 }
