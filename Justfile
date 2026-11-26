@@ -22,4 +22,4 @@ fmt-check:
 
 # Crates that must keep building for the browser
 wasm:
-    cargo build -p ak-dsp -p ak-graph --target wasm32-unknown-unknown
+    cargo build -p ak-core -p ak-dsp -p ak-graph -p ak-playback --target wasm32-unknown-unknown

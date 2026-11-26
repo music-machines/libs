@@ -6,3 +6,6 @@ license.workspace = true
 
 [dependencies]
 ak-dsp = { path = "../ak-dsp" }
+
+[dev-dependencies]
+ak-testing.workspace = true

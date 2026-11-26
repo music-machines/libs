@@ -1,27 +1,13 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::sync::Arc;
 
 use ak_engine::live;
 use ak_engine::Stats;
 use ak_graph::{Buf, Bus, Compiled, GraphBuilder, Node};
 
-struct Counting;
-thread_local! { static ALLOCS: Cell<u64> = const { Cell::new(0) }; }
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        System.alloc(l)
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        System.dealloc(p, l)
-    }
-}
 #[global_allocator]
-static A: Counting = Counting;
+static A: ak_testing::CountingAllocator = ak_testing::CountingAllocator;
 fn allocs() -> u64 {
-    ALLOCS.with(|c| c.get())
+    ak_testing::allocations()
 }
 
 struct Const(f32, f32);

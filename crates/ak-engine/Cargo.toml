@@ -10,3 +10,6 @@ anyhow.workspace = true
 ak-dsp = { path = "../ak-dsp" }
 ak-graph = { path = "../ak-graph" }
 rtrb = "0.3"
+
+[dev-dependencies]
+ak-testing.workspace = true

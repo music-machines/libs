@@ -12,6 +12,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "ak-core"
+version = "0.0.1"
+
+[[package]]
 name = "ak-dsp"
 version = "0.0.1"
 
@@ -21,6 +25,7 @@ version = "0.0.1"
 dependencies = [
  "ak-dsp",
  "ak-graph",
+ "ak-testing",
  "anyhow",
  "cpal",
  "rtrb",
@@ -31,15 +36,26 @@ name = "ak-graph"
 version = "0.0.1"
 dependencies = [
  "ak-dsp",
+ "ak-testing",
 ]
 
 [[package]]
 name = "ak-media"
 version = "0.0.1"
 dependencies = [
+ "ak-core",
  "anyhow",
  "hound",
  "symphonia",
+]
+
+[[package]]
+name = "ak-playback"
+version = "0.0.1"
+dependencies = [
+ "ak-core",
+ "ak-graph",
+ "ak-testing",
 ]
 
 [[package]]
@@ -50,6 +66,10 @@ dependencies = [
  "serde",
  "serde_json",
 ]
+
+[[package]]
+name = "ak-testing"
+version = "0.0.1"
 
 [[package]]
 name = "alsa"

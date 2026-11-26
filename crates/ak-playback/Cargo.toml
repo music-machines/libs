@@ -1,0 +1,13 @@
+[package]
+name = "ak-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+ak-core.workspace = true
+ak-graph.workspace = true
+
+[dev-dependencies]
+ak-testing.workspace = true

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/ak-dsp", "crates/ak-graph", "crates/ak-media", "crates/ak-engine", "crates/ak-rpc"]
+members = ["crates/ak-core", "crates/ak-playback", "crates/ak-testing", "crates/ak-dsp", "crates/ak-graph", "crates/ak-media", "crates/ak-engine", "crates/ak-rpc"]
 
 [workspace.package]
 version = "0.0.1"
@@ -9,6 +9,9 @@ license = "MPL-2.0"
 repository = "https://github.com/music-machines/audio-kit"
 
 [workspace.dependencies]
+ak-core = { path = "crates/ak-core" }
+ak-graph = { path = "crates/ak-graph" }
+ak-testing = { path = "crates/ak-testing" }
 cpal = { version = "0.15", features = ["jack"] }
 anyhow = "1"
 hound = "3"

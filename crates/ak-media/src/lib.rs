@@ -18,48 +18,31 @@ use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-/// Planar stereo audio. Mono sources are duplicated to both channels, and
-/// sources with more than two channels keep only the first two.
-#[derive(Clone, Debug, PartialEq)]
-pub struct AudioClip {
-    pub sample_rate: u32,
-    pub l: Vec<f32>,
-    pub r: Vec<f32>,
-}
+pub use ak_core::{AudioClip, SampleSource};
 
-impl AudioClip {
-    pub fn frames(&self) -> usize {
-        self.l.len()
-    }
-
-    pub fn seconds(&self) -> f64 {
-        self.frames() as f64 / self.sample_rate as f64
-    }
-
-    /// Linear-interpolation resample. Good enough to get sessions playing at the
-    /// right pitch; a proper band-limited resampler replaces it later.
-    pub fn resampled(&self, target: u32) -> AudioClip {
-        if target == self.sample_rate || self.l.is_empty() {
-            return AudioClip {
-                sample_rate: target,
-                ..self.clone()
-            };
-        }
-        let ratio = self.sample_rate as f64 / target as f64;
-        let out_len = (self.frames() as f64 / ratio).round() as usize;
-        let lerp = |src: &[f32], i: usize| {
-            let pos = i as f64 * ratio;
-            let k = pos as usize;
-            let frac = (pos - k as f64) as f32;
-            let a = src[k.min(src.len() - 1)];
-            let b = src[(k + 1).min(src.len() - 1)];
-            a + (b - a) * frac
-        };
-        AudioClip {
+/// Linear-interpolation resample. Good enough to get sessions playing at the
+/// right pitch; a proper band-limited resampler replaces it later.
+pub fn resample(clip: &AudioClip, target: u32) -> AudioClip {
+    if target == clip.sample_rate || clip.l.is_empty() {
+        return AudioClip {
             sample_rate: target,
-            l: (0..out_len).map(|i| lerp(&self.l, i)).collect(),
-            r: (0..out_len).map(|i| lerp(&self.r, i)).collect(),
-        }
+            ..clip.clone()
+        };
+    }
+    let ratio = clip.sample_rate as f64 / target as f64;
+    let out_len = (clip.frames() as f64 / ratio).round() as usize;
+    let lerp = |src: &[f32], i: usize| {
+        let pos = i as f64 * ratio;
+        let k = pos as usize;
+        let frac = (pos - k as f64) as f32;
+        let a = src[k.min(src.len() - 1)];
+        let b = src[(k + 1).min(src.len() - 1)];
+        a + (b - a) * frac
+    };
+    AudioClip {
+        sample_rate: target,
+        l: (0..out_len).map(|i| lerp(&clip.l, i)).collect(),
+        r: (0..out_len).map(|i| lerp(&clip.r, i)).collect(),
     }
 }
 
@@ -155,7 +138,7 @@ impl MediaLibrary {
         path: impl AsRef<Path>,
         sample_rate: u32,
     ) -> Result<Arc<AudioClip>> {
-        let clip = load(path)?.resampled(sample_rate);
+        let clip = resample(&load(path)?, sample_rate);
         Ok(self.insert(key, clip))
     }
 }
@@ -243,7 +226,7 @@ mod tests {
                 .collect(),
             r: vec![0.0; sr as usize],
         };
-        let up = clip.resampled(48_000);
+        let up = resample(&clip, 48_000);
         assert_eq!(up.sample_rate, 48_000);
         assert_eq!(up.frames(), 48_000);
         // Count rising zero crossings: 1 kHz for 1 s should give ~1000.
@@ -261,6 +244,6 @@ mod tests {
             l: vec![0.1, 0.2],
             r: vec![0.3, 0.4],
         };
-        assert_eq!(clip.resampled(48_000), clip);
+        assert_eq!(resample(&clip, 48_000), clip);
     }
 }

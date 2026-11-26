@@ -1,22 +1,7 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
-
 use ak_graph::*;
 
-struct Counting;
-thread_local! { static ALLOCS: Cell<u64> = const { Cell::new(0) }; }
-unsafe impl GlobalAlloc for Counting {
-    unsafe fn alloc(&self, l: Layout) -> *mut u8 {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        System.alloc(l)
-    }
-    unsafe fn dealloc(&self, p: *mut u8, l: Layout) {
-        let _ = ALLOCS.try_with(|c| c.set(c.get() + 1));
-        System.dealloc(p, l)
-    }
-}
 #[global_allocator]
-static A: Counting = Counting;
+static A: ak_testing::CountingAllocator = ak_testing::CountingAllocator;
 
 #[test]
 fn graph_process_does_not_allocate() {
@@ -31,9 +16,9 @@ fn graph_process_does_not_allocate() {
     let mut c = g.compile(m, 512).unwrap();
     c.process(512).unwrap();
 
-    let before = ALLOCS.with(|c| c.get());
+    let before = ak_testing::allocations();
     for _ in 0..1000 {
         c.process(512).unwrap();
     }
-    assert_eq!(ALLOCS.with(|c| c.get()) - before, 0);
+    assert_eq!(ak_testing::allocations() - before, 0);
 }
