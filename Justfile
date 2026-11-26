@@ -6,7 +6,7 @@ default:
     @just --list
 
 # What CI should run
-check: fmt-check lint test wasm
+check: fmt-check lint test wasm ts
 
 test:
     cargo test --workspace
@@ -23,3 +23,9 @@ fmt-check:
 # Crates that must keep building for the browser
 wasm:
     cargo build -p ak-core -p ak-dsp -p ak-graph -p ak-playback --target wasm32-unknown-unknown
+
+# TypeScript packages: install, typecheck, test
+ts:
+    pnpm install --frozen-lockfile
+    pnpm typecheck
+    pnpm test

@@ -14,6 +14,13 @@ and nothing is published to crates.io or npm.
 | `ak-engine` | Device output through cpal, transport, wait-free graph swap |
 | `ak-rpc` | Line-delimited JSON-RPC server over stdio or a unix socket |
 
+| TS package | Contents |
+|---|---|
+| `@ak/rpc` | Typed client for `ak-rpc`; `@ak/rpc/node` runs a server as a stdio sidecar |
+| `@ak/waveform` | Waveform peak cache and canvas drawing, with no time base |
+
+The TS packages ship as TypeScript source, so there is no build step.
+
 Dependencies only go one way: apps use these crates, and nothing here depends on an app.
 
 ```
