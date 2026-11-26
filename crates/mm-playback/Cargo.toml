@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
+description = "Render graph node that plays clips placed on a timeline"
 
 [dependencies]
 mm-core.workspace = true

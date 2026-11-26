@@ -255,3 +255,8 @@ pub fn default_socket(name: &str) -> std::path::PathBuf {
         .unwrap_or_else(std::env::temp_dir)
         .join(format!("{name}.sock"))
 }
+
+// Compiles the README's Rust examples as part of `cargo test`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

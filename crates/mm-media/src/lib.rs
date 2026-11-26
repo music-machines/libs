@@ -117,7 +117,7 @@ pub fn load_limited(path: impl AsRef<Path>, max_frames: u64) -> Result<Decoded> 
     })
 }
 
-/// Decoded clips keyed by the string a `Region::media` refers to.
+/// Decoded clips held in memory, keyed by a name the caller chooses.
 #[derive(Default)]
 pub struct MediaLibrary {
     clips: HashMap<String, Arc<AudioClip>>,
@@ -223,3 +223,8 @@ mod tests {
         assert!(load(tmp("does-not-exist.wav")).is_err());
     }
 }
+
+// Compiles the README's Rust examples as part of `cargo test`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

@@ -3,3 +3,5 @@ name = "mm-dsp"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Allocation-free DSP primitives: oscillator, biquad filter and compressor"

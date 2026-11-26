@@ -43,7 +43,7 @@ pub trait Node: Send {
     fn process(&mut self, input: &Buf, output: &mut Buf, frames: usize);
 
     /// Like `process`, but told where this block starts on the timeline (in
-    /// frames). Nodes whose output depends on the playhead (region players)
+    /// frames). Nodes whose output depends on the playhead (clip players)
     /// override this; the default ignores the position.
     fn process_at(&mut self, _position: u64, input: &Buf, output: &mut Buf, frames: usize) {
         self.process(input, output, frames);
@@ -275,3 +275,8 @@ impl Node for PeakMeter {
         self.peak.record(peak);
     }
 }
+
+// Compiles the README's Rust examples as part of `cargo test`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

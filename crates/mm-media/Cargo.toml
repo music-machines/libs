@@ -3,6 +3,8 @@ name = "mm-media"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Audio decoding, resampling, ffmpeg export and a content-addressed asset store"
 
 [dependencies]
 mm-core.workspace = true

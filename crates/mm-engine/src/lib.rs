@@ -274,3 +274,8 @@ pub fn play_graph(
         graph: handle,
     })
 }
+
+// Compiles the README's Rust examples as part of `cargo test`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;

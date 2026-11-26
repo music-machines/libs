@@ -3,6 +3,8 @@ name = "mm-engine"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Native audio output through cpal, with a transport and live graph replacement"
 
 [dependencies]
 cpal.workspace = true

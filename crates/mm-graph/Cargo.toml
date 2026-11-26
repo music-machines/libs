@@ -3,6 +3,8 @@ name = "mm-graph"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
+description = "Real-time audio render graph with allocation-free processing"
 
 [dependencies]
 mm-dsp = { path = "../mm-dsp" }

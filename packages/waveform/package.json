@@ -1,6 +1,7 @@
 {
   "name": "@mm/waveform",
   "version": "0.0.1",
+  "description": "Waveform peak cache and canvas drawing, independent of any time base",
   "license": "MPL-2.0",
   "type": "module",
   "main": "src/index.ts",

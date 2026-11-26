@@ -1,33 +1,81 @@
 # libs
 
-Shared audio libraries for the music-machines apps. The APIs are not stable yet,
-and nothing is published to crates.io or npm.
+Audio libraries in Rust and TypeScript from
+[music-machines](https://github.com/music-machines). Use them to:
 
-| Crate | Contents |
+- decode audio files, change their sample rate and export them
+- play clips on a timeline through a real-time render graph, natively or in
+  WebAssembly
+- drive an audio engine from a separate UI over JSON-RPC
+- draw waveforms in a browser or Electron app
+
+## Maturity
+
+This is early software. APIs will change, and nothing is published to crates.io
+or npm. Current limits:
+
+- Audio is stereo. Mono is duplicated to both channels, and extra channels are
+  dropped on decode.
+- Decoding loads the whole file into memory.
+- `mm-engine` plays audio but does not record it yet.
+- Development and testing happen on Linux. macOS and Windows are untested.
+
+## What's here
+
+### Rust crates
+
+| Task | Crate | Contents |
+|---|---|---|
+| Shared types | [`mm-core`](crates/mm-core) | `AudioClip`, the `SampleSource` trait, waveform peaks |
+| Process audio | [`mm-dsp`](crates/mm-dsp) | Oscillator, biquad filter, compressor |
+| | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph |
+| | [`mm-playback`](crates/mm-playback) | Graph node that plays clips on a timeline |
+| Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
+| Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback |
+| Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
+| Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
+
+`mm-core`, `mm-dsp`, `mm-graph` and `mm-playback` also build for
+`wasm32-unknown-unknown`.
+
+How the crates depend on each other, leaving out development dependencies:
+
+| Crate | Uses |
 |---|---|
-| `mm-core` | `AudioClip`, the `SampleSource` trait, waveform peak pyramids |
-| `mm-playback` | Render graph node that plays clips placed on a timeline |
-| `mm-testing` | Allocation counter for audio-thread tests |
-| `mm-dsp` | Allocation-free DSP primitives: oscillator, biquad, compressor |
-| `mm-graph` | Real-time render graph. `Node` is the block processing interface |
-| `mm-media` | Decoding through Symphonia into in-memory stereo clips, band-limited resampling, ffmpeg encoding, content-addressed asset store |
-| `mm-engine` | Device output through cpal, transport, wait-free graph swap |
-| `mm-rpc` | Line-delimited JSON-RPC server over stdio or a unix socket |
+| `mm-playback` | `mm-core`, `mm-graph` |
+| `mm-media` | `mm-core` |
+| `mm-engine` | `mm-dsp`, `mm-graph` |
+| `mm-graph` | `mm-dsp` |
+| `mm-core`, `mm-dsp`, `mm-rpc`, `mm-testing` | no other crate here |
 
-| TS package | Contents |
+### TypeScript packages
+
+| Package | Contents |
 |---|---|
-| `@mm/rpc` | Typed client for `mm-rpc`; `@mm/rpc/node` runs a server as a stdio sidecar |
-| `@mm/waveform` | Waveform peak cache and canvas drawing, with no time base |
+| [`@mm/rpc`](packages/rpc/README.md) | Typed client for `mm-rpc`, plus a Node launcher for a server process |
+| [`@mm/waveform`](packages/waveform/README.md) | Waveform peak cache and canvas drawing |
 
-The TS packages ship as TypeScript source, so there is no build step.
+They ship as TypeScript source, so your toolchain has to compile them.
 
-Dependencies only go one way: apps use these crates, and nothing here depends on an app.
+## Try it
 
+With the [development environment](CONTRIBUTING.md#setup) set up, convert a file
+using [the example program](crates/mm-media/examples/convert.rs):
+
+```sh
+cargo run -p mm-media --example convert -- input.mp3 output.flac 48000
 ```
+
+## Develop
+
+```sh
 nix develop      # or `direnv allow`
-just check
+just check       # formatting, lints, tests, WebAssembly and TypeScript
 ```
 
-## Licence
+See [CONTRIBUTING.md](CONTRIBUTING.md), including setup without Nix. Libraries
+here never depend on an application that uses them.
+
+## License
 
 [MPL-2.0](LICENSE).

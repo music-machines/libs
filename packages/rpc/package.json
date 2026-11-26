@@ -1,6 +1,7 @@
 {
   "name": "@mm/rpc",
   "version": "0.0.1",
+  "description": "Typed JSON-RPC client for mm-rpc servers, with a Node sidecar launcher",
   "license": "MPL-2.0",
   "type": "module",
   "main": "src/index.ts",
