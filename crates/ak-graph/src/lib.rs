@@ -181,14 +181,14 @@ impl Compiled {
 
 /// Sine source, same signal on both channels.
 pub struct SineSource {
-    osc: daw_dsp::Sine,
+    osc: ak_dsp::Sine,
     gain: f32,
 }
 
 impl SineSource {
     pub fn new(freq: f32, sample_rate: f32, gain: f32) -> Self {
         Self {
-            osc: daw_dsp::Sine::new(freq, sample_rate),
+            osc: ak_dsp::Sine::new(freq, sample_rate),
             gain,
         }
     }

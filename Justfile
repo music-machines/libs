@@ -1,0 +1,25 @@
+# Run `just` to list tasks. Assumes the dev shell (`nix develop` or direnv).
+
+set shell := ["bash", "-euo", "pipefail", "-c"]
+
+default:
+    @just --list
+
+# What CI should run
+check: fmt-check lint test wasm
+
+test:
+    cargo test --workspace
+
+lint:
+    cargo clippy --workspace --all-targets -- -D warnings
+
+fmt:
+    cargo fmt --all
+
+fmt-check:
+    cargo fmt --all -- --check
+
+# Crates that must keep building for the browser
+wasm:
+    cargo build -p ak-dsp -p ak-graph --target wasm32-unknown-unknown

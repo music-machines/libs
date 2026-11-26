@@ -1,0 +1,23 @@
+# audio-kit
+
+Shared audio libraries for the music-machines apps. The APIs are not stable yet,
+and nothing is published to crates.io or npm.
+
+| Crate | Contents |
+|---|---|
+| `ak-dsp` | Allocation-free DSP primitives: oscillator, biquad, compressor |
+| `ak-graph` | Real-time render graph. `Node` is the block processing interface |
+| `ak-media` | Decoding through Symphonia into in-memory stereo clips |
+| `ak-engine` | Device output through cpal, transport, wait-free graph swap |
+| `ak-rpc` | Line-delimited JSON-RPC server over stdio or a unix socket |
+
+Dependencies only go one way: apps use these crates, and nothing here depends on an app.
+
+```
+nix develop      # or `direnv allow`
+just check
+```
+
+## Licence
+
+[MPL-2.0](LICENSE).

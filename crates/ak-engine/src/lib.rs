@@ -9,9 +9,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use ak_dsp::Sine;
 use anyhow::{anyhow, Result};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use daw_dsp::Sine;
 
 /// Counters the audio thread updates and other threads read.
 #[derive(Default)]
@@ -249,7 +249,7 @@ pub struct LivePlayer {
 /// Later graphs are installed with `LivePlayer::graph.publish`.
 pub fn play_graph(
     cfg: &Config,
-    make: impl FnOnce(u32) -> Result<daw_graph::Compiled>,
+    make: impl FnOnce(u32) -> Result<ak_graph::Compiled>,
 ) -> Result<LivePlayer> {
     let out = open_output(cfg)?;
     let stats = Arc::new(Stats::default());

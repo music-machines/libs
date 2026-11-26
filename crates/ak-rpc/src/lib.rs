@@ -1,23 +1,61 @@
-//! Headless JSON-RPC 2.0 server around `App`.
+//! Headless JSON-RPC 2.0 server around any [`Service`].
 //!
 //! Framing is one JSON object per line. Clients send requests such as
-//! `{"jsonrpc":"2.0","id":1,"method":"move_region","params":{...}}` and get a
+//! `{"jsonrpc":"2.0","id":1,"method":"move","params":{...}}` and get a
 //! `result` or `error` back with the same id. Every client also receives
-//! notifications `{"jsonrpc":"2.0","method":"event","params":<Event>}`: a
-//! `changed` event whenever the project revision moves, and transport and meter
-//! events about 30 times a second.
+//! notifications `{"jsonrpc":"2.0","method":"event","params":<Event>}`: the
+//! service's "changed" event whenever its revision moves, and whatever
+//! [`Service::poll_events`] returns about 30 times a second.
 //!
-//! `App` holds the audio stream and is not `Send`, so one thread (the caller's)
-//! owns it and handles every request in order. Reader threads only forward lines.
-//! The method `shutdown` stops the server.
+//! A service need not be `Send` (it may own an audio stream), so one thread (the
+//! caller's) owns it and handles every request in order. Reader threads only
+//! forward lines. The method `shutdown` stops the server.
 
 use std::io::{BufRead, BufReader, Write};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
-use daw_app::{ApiError, App, Event, Request};
+use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Value};
+
+/// What an application exposes over the wire.
+pub trait Service {
+    /// Deserialized from `{"method": ..., "params": ...}`, so this is normally
+    /// an enum tagged `#[serde(tag = "method", content = "params")]`.
+    type Request: DeserializeOwned;
+    type Response: Serialize;
+    type Event: Serialize;
+
+    fn handle(&mut self, request: Self::Request) -> Result<Self::Response, RpcError>;
+    /// A counter that moves whenever clients should refetch state.
+    fn revision(&self) -> u64;
+    /// The event broadcast after a request moves the revision.
+    fn changed(&self, revision: u64) -> Self::Event;
+    /// Periodic events; `dt_secs` is the time since the previous call.
+    fn poll_events(&mut self, dt_secs: f32) -> Vec<Self::Event>;
+}
+
+/// An error reply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RpcError {
+    pub code: i32,
+    pub message: String,
+    pub data: Option<Value>,
+}
+
+impl RpcError {
+    /// The operation failed, with no more specific code.
+    pub const FAILED: i32 = -32000;
+
+    pub fn failed(message: impl Into<String>) -> Self {
+        Self {
+            code: Self::FAILED,
+            message: message.into(),
+            data: None,
+        }
+    }
+}
 
 const TICK: Duration = Duration::from_millis(33);
 
@@ -43,7 +81,7 @@ fn error(id: Value, code: i32, message: String) -> Value {
 }
 
 /// Turn one request line into a reply. Returns `(reply, stop)`.
-fn handle_line(app: &mut App, line: &str) -> (Option<Value>, bool) {
+fn handle_line<S: Service>(app: &mut S, line: &str) -> (Option<Value>, bool) {
     let v: Value = match serde_json::from_str(line) {
         Ok(v) => v,
         Err(e) => {
@@ -67,7 +105,7 @@ fn handle_line(app: &mut App, line: &str) -> (Option<Value>, bool) {
     if let Some(p) = v.get("params") {
         obj["params"] = p.clone();
     }
-    let req: Request = match serde_json::from_value(obj) {
+    let req: S::Request = match serde_json::from_value(obj) {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -78,21 +116,18 @@ fn handle_line(app: &mut App, line: &str) -> (Option<Value>, bool) {
     };
     let reply = match app.handle(req) {
         Ok(r) => json!({"jsonrpc":"2.0","id":id,"result":r}),
-        Err(e) => match e.downcast_ref::<ApiError>() {
-            Some(api) => {
-                let mut v = error(id, api.code(), api.to_string());
-                if let ApiError::Conflict { current, .. } = api {
-                    v["error"]["data"] = json!({ "current_revision": current });
-                }
-                v
+        Err(e) => {
+            let mut v = error(id, e.code, e.message);
+            if let Some(data) = e.data {
+                v["error"]["data"] = data;
             }
-            None => error(id, -32000, e.to_string()),
-        },
+            v
+        }
     };
     (Some(reply), false)
 }
 
-fn notify(e: &Event) -> Value {
+fn notify(e: &impl Serialize) -> Value {
     json!({"jsonrpc":"2.0","method":"event","params":e})
 }
 
@@ -102,7 +137,7 @@ fn broadcast(clients: &mut Vec<Client>, v: &Value) {
 
 /// The server loop. Returns when a client sends `shutdown` or, if `exit_when_idle`,
 /// when the last client disconnects.
-fn run(mut app: App, rx: Receiver<Msg>, exit_when_idle: bool) {
+fn run<S: Service>(mut app: S, rx: Receiver<Msg>, exit_when_idle: bool) {
     let mut clients: Vec<Client> = Vec::new();
     let mut seen_connect = false;
     let mut revision = app.revision();
@@ -132,7 +167,7 @@ fn run(mut app: App, rx: Receiver<Msg>, exit_when_idle: bool) {
                 }
                 if app.revision() != revision {
                     revision = app.revision();
-                    broadcast(&mut clients, &notify(&Event::Changed { revision }));
+                    broadcast(&mut clients, &notify(&app.changed(revision)));
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -164,8 +199,8 @@ fn spawn_reader(id: usize, input: impl std::io::Read + Send + 'static, tx: Sende
 }
 
 /// Serve one client over the given streams until it disconnects or sends `shutdown`.
-pub fn serve_stream(
-    app: App,
+pub fn serve_stream<S: Service>(
+    app: S,
     input: impl std::io::Read + Send + 'static,
     output: impl Write + Send + 'static,
 ) {
@@ -176,13 +211,13 @@ pub fn serve_stream(
 }
 
 /// Serve stdin/stdout. Logs must go to stderr.
-pub fn serve_stdio(app: App) {
+pub fn serve_stdio<S: Service>(app: S) {
     serve_stream(app, std::io::stdin(), std::io::stdout());
 }
 
 /// Serve many clients on a unix socket until one sends `shutdown`.
 #[cfg(unix)]
-pub fn serve_unix(app: App, path: &std::path::Path) -> Result<()> {
+pub fn serve_unix<S: Service>(app: S, path: &std::path::Path) -> anyhow::Result<()> {
     use std::os::unix::net::{UnixListener, UnixStream};
     if path.exists() {
         if UnixStream::connect(path).is_ok() {
@@ -213,10 +248,10 @@ pub fn serve_unix(app: App, path: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
-/// Default socket path: `$XDG_RUNTIME_DIR/daw.sock`, else the temp dir.
-pub fn default_socket() -> std::path::PathBuf {
+/// Default socket path: `$XDG_RUNTIME_DIR/<name>.sock`, else the temp dir.
+pub fn default_socket(name: &str) -> std::path::PathBuf {
     std::env::var_os("XDG_RUNTIME_DIR")
         .map(std::path::PathBuf::from)
         .unwrap_or_else(std::env::temp_dir)
-        .join("daw.sock")
+        .join(format!("{name}.sock"))
 }

@@ -1,5 +1,5 @@
 [package]
-name = "daw-media"
+name = "ak-media"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

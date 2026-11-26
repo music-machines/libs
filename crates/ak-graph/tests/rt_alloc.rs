@@ -1,7 +1,7 @@
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
-use daw_graph::*;
+use ak_graph::*;
 
 struct Counting;
 thread_local! { static ALLOCS: Cell<u64> = const { Cell::new(0) }; }

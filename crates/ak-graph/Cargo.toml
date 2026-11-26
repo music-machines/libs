@@ -1,8 +1,8 @@
 [package]
-name = "daw-graph"
+name = "ak-graph"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 
 [dependencies]
-daw-dsp = { path = "../dsp" }
+ak-dsp = { path = "../ak-dsp" }
