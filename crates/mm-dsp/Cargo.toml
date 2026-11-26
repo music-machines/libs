@@ -1,0 +1,5 @@
+[package]
+name = "mm-dsp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true

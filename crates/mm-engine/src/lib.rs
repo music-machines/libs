@@ -1,0 +1,276 @@
+//! Audio device abstraction and the real-time callback.
+//!
+//! Rules for anything running inside the callback: no allocation, no locks,
+//! no syscalls. Cross-thread state goes through atomics.
+
+pub mod live;
+
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::Instant;
+
+use anyhow::{anyhow, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use mm_dsp::Sine;
+
+/// Counters the audio thread updates and other threads read.
+#[derive(Default)]
+pub struct Stats {
+    pub callbacks: AtomicU64,
+    pub frames: AtomicU64,
+    /// Largest callback buffer seen, in frames.
+    pub max_buffer: AtomicU64,
+    /// Worst callback processing time, in nanoseconds.
+    pub max_cb_ns: AtomicU64,
+    /// Callbacks whose processing time exceeded the buffer period (a guaranteed glitch).
+    pub overruns: AtomicU64,
+    /// Callbacks that used more than 50% of the buffer period (dangerously close).
+    pub near_misses: AtomicU64,
+    /// Sum of callback times, for averaging.
+    pub total_cb_ns: AtomicU64,
+}
+
+impl Stats {
+    /// Record one callback. Atomics only, so this is real-time safe.
+    pub fn record(&self, frames: u64, dt_ns: u64, period_ns: u64) {
+        self.callbacks.fetch_add(1, Ordering::Relaxed);
+        self.frames.fetch_add(frames, Ordering::Relaxed);
+        self.max_buffer.fetch_max(frames, Ordering::Relaxed);
+        self.max_cb_ns.fetch_max(dt_ns, Ordering::Relaxed);
+        self.total_cb_ns.fetch_add(dt_ns, Ordering::Relaxed);
+        if dt_ns > period_ns {
+            self.overruns.fetch_add(1, Ordering::Relaxed);
+        } else if dt_ns * 2 > period_ns {
+            self.near_misses.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Config {
+    /// Host name, e.g. "Alsa" or "Jack". `None` = platform default.
+    pub host: Option<String>,
+    /// Requested buffer size in frames. `None` = device default.
+    pub buffer_frames: Option<u32>,
+    /// Synthetic DSP load as a fraction of the buffer period (0.0..), for stress testing.
+    pub load: f32,
+    /// For `play_graph`: leave the transport paused until told to play.
+    pub start_paused: bool,
+    pub freq: f32,
+    pub gain: f32,
+}
+
+impl Config {
+    pub fn new() -> Self {
+        Self {
+            host: None,
+            buffer_frames: None,
+            load: 0.0,
+            start_paused: false,
+            freq: 440.0,
+            gain: 0.1,
+        }
+    }
+}
+
+pub struct DeviceInfo {
+    pub host: String,
+    pub name: String,
+    pub sample_rate: u32,
+    pub channels: u16,
+    pub buffer_frames: Option<u32>,
+}
+
+pub struct TonePlayer {
+    _stream: cpal::Stream,
+    pub info: DeviceInfo,
+    pub stats: Arc<Stats>,
+}
+
+/// List available hosts and their output devices.
+pub fn list_devices() -> Vec<String> {
+    let mut out = Vec::new();
+    for id in cpal::available_hosts() {
+        match cpal::host_from_id(id) {
+            Ok(host) => match host.output_devices() {
+                Ok(devs) => {
+                    for d in devs {
+                        out.push(format!("{:?}: {}", id, d.name().unwrap_or_default()));
+                    }
+                }
+                Err(e) => out.push(format!("{:?}: <error: {e}>", id)),
+            },
+            Err(e) => out.push(format!("{:?}: <unavailable: {e}>", id)),
+        }
+    }
+    out
+}
+
+fn pick_host(name: Option<&str>) -> Result<cpal::Host> {
+    match name {
+        None => Ok(cpal::default_host()),
+        Some(n) => {
+            let id = cpal::available_hosts()
+                .into_iter()
+                .find(|id| format!("{id:?}").eq_ignore_ascii_case(n))
+                .ok_or_else(|| anyhow!("host '{n}' not available"))?;
+            Ok(cpal::host_from_id(id)?)
+        }
+    }
+}
+
+/// Burn CPU for roughly `ns` nanoseconds. Allocation-free, so safe in the callback.
+#[inline]
+fn spin_ns(ns: u64) {
+    let start = Instant::now();
+    while (start.elapsed().as_nanos() as u64) < ns {
+        std::hint::spin_loop();
+    }
+}
+
+/// The audio-thread state and per-callback work. Kept separate from the device
+/// so it can be driven directly by tests (including allocation checks).
+pub struct Processor {
+    osc: Sine,
+    gain: f32,
+    load: f32,
+    channels: usize,
+    sample_rate: u32,
+    stats: Arc<Stats>,
+}
+
+impl Processor {
+    pub fn new(cfg: &Config, sample_rate: u32, channels: u16, stats: Arc<Stats>) -> Self {
+        Self {
+            osc: Sine::new(cfg.freq, sample_rate as f32),
+            gain: cfg.gain,
+            load: cfg.load,
+            channels: channels as usize,
+            sample_rate,
+            stats,
+        }
+    }
+
+    /// Fill one interleaved output buffer. Must not allocate, lock, or block.
+    pub fn process(&mut self, data: &mut [f32]) {
+        let t0 = Instant::now();
+        let frames = (data.len() / self.channels) as u64;
+        let period_ns = frames * 1_000_000_000 / self.sample_rate as u64;
+
+        for frame in data.chunks_mut(self.channels) {
+            frame.fill(self.osc.tick() * self.gain);
+        }
+        if self.load > 0.0 {
+            spin_ns((period_ns as f32 * self.load) as u64);
+        }
+
+        let dt = t0.elapsed().as_nanos() as u64;
+        self.stats.record(frames, dt, period_ns);
+    }
+}
+
+struct Output {
+    host_id: String,
+    device: cpal::Device,
+    stream_cfg: cpal::StreamConfig,
+    sample_rate: u32,
+    channels: u16,
+}
+
+fn open_output(cfg: &Config) -> Result<Output> {
+    let host = pick_host(cfg.host.as_deref())?;
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| anyhow!("no default output device on {:?}", host.id()))?;
+    let supported = device.default_output_config()?;
+    if supported.sample_format() != cpal::SampleFormat::F32 {
+        return Err(anyhow!(
+            "only f32 output supported for now, got {:?}",
+            supported.sample_format()
+        ));
+    }
+    let sample_rate = supported.sample_rate().0;
+    let channels = supported.channels();
+    let mut stream_cfg: cpal::StreamConfig = supported.into();
+    if let Some(n) = cfg.buffer_frames {
+        stream_cfg.buffer_size = cpal::BufferSize::Fixed(n);
+    }
+    Ok(Output {
+        host_id: format!("{:?}", host.id()),
+        device,
+        stream_cfg,
+        sample_rate,
+        channels,
+    })
+}
+
+impl Output {
+    fn info(&self, cfg: &Config) -> DeviceInfo {
+        DeviceInfo {
+            host: self.host_id.clone(),
+            name: self.device.name().unwrap_or_default(),
+            sample_rate: self.sample_rate,
+            channels: self.channels,
+            buffer_frames: cfg.buffer_frames,
+        }
+    }
+}
+
+/// Open the output device and play a sine tone.
+pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
+    let out = open_output(cfg)?;
+    let stats = Arc::new(Stats::default());
+    let mut proc = Processor::new(cfg, out.sample_rate, out.channels, stats.clone());
+    let stream = out.device.build_output_stream(
+        &out.stream_cfg,
+        move |data: &mut [f32], _| proc.process(data),
+        |err| eprintln!("audio stream error: {err}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok(TonePlayer {
+        _stream: stream,
+        info: out.info(cfg),
+        stats,
+    })
+}
+
+/// A live stream running a render graph that can be replaced while playing.
+pub struct LivePlayer {
+    _stream: cpal::Stream,
+    pub info: DeviceInfo,
+    pub stats: Arc<Stats>,
+    pub transport: Arc<live::Transport>,
+    pub graph: live::GraphHandle,
+}
+
+/// Open the output device and run the graph returned by `make(sample_rate)`
+/// (it gets the device's rate so media can be resampled to match).
+/// Later graphs are installed with `LivePlayer::graph.publish`.
+pub fn play_graph(
+    cfg: &Config,
+    make: impl FnOnce(u32) -> Result<mm_graph::Compiled>,
+) -> Result<LivePlayer> {
+    let out = open_output(cfg)?;
+    let stats = Arc::new(Stats::default());
+    let (mut player, mut handle, transport) =
+        live::channel(out.sample_rate, out.channels, stats.clone());
+    handle.publish(make(out.sample_rate)?);
+    if !cfg.start_paused {
+        transport.play();
+    }
+    let stream = out.device.build_output_stream(
+        &out.stream_cfg,
+        move |data: &mut [f32], _| player.process(data),
+        |err| eprintln!("audio stream error: {err}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok(LivePlayer {
+        _stream: stream,
+        info: out.info(cfg),
+        stats,
+        transport,
+        graph: handle,
+    })
+}

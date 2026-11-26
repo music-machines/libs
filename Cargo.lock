@@ -12,68 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ak-core"
-version = "0.0.1"
-
-[[package]]
-name = "ak-dsp"
-version = "0.0.1"
-
-[[package]]
-name = "ak-engine"
-version = "0.0.1"
-dependencies = [
- "ak-dsp",
- "ak-graph",
- "ak-testing",
- "anyhow",
- "cpal",
- "rtrb",
-]
-
-[[package]]
-name = "ak-graph"
-version = "0.0.1"
-dependencies = [
- "ak-dsp",
- "ak-testing",
-]
-
-[[package]]
-name = "ak-media"
-version = "0.0.1"
-dependencies = [
- "ak-core",
- "anyhow",
- "blake3",
- "hound",
- "rubato",
- "symphonia",
-]
-
-[[package]]
-name = "ak-playback"
-version = "0.0.1"
-dependencies = [
- "ak-core",
- "ak-graph",
- "ak-testing",
-]
-
-[[package]]
-name = "ak-rpc"
-version = "0.0.1"
-dependencies = [
- "anyhow",
- "serde",
- "serde_json",
-]
-
-[[package]]
-name = "ak-testing"
-version = "0.0.1"
-
-[[package]]
 name = "alsa"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -604,6 +542,68 @@ name = "minimal-lexical"
 version = "0.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "68354c5c6bd36d73ff3feceb05efa59b6acb7626617f4962be322a825e61f79a"
+
+[[package]]
+name = "mm-core"
+version = "0.0.1"
+
+[[package]]
+name = "mm-dsp"
+version = "0.0.1"
+
+[[package]]
+name = "mm-engine"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "cpal",
+ "mm-dsp",
+ "mm-graph",
+ "mm-testing",
+ "rtrb",
+]
+
+[[package]]
+name = "mm-graph"
+version = "0.0.1"
+dependencies = [
+ "mm-dsp",
+ "mm-testing",
+]
+
+[[package]]
+name = "mm-media"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "blake3",
+ "hound",
+ "mm-core",
+ "rubato",
+ "symphonia",
+]
+
+[[package]]
+name = "mm-playback"
+version = "0.0.1"
+dependencies = [
+ "mm-core",
+ "mm-graph",
+ "mm-testing",
+]
+
+[[package]]
+name = "mm-rpc"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mm-testing"
+version = "0.0.1"
 
 [[package]]
 name = "multiversion_no_op"

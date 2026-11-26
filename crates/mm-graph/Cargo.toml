@@ -1,0 +1,11 @@
+[package]
+name = "mm-graph"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mm-dsp = { path = "../mm-dsp" }
+
+[dev-dependencies]
+mm-testing.workspace = true

@@ -1,0 +1,13 @@
+[package]
+name = "mm-playback"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+mm-core.workspace = true
+mm-graph.workspace = true
+
+[dev-dependencies]
+mm-testing.workspace = true

@@ -1,5 +1,5 @@
 {
-  description = "audio-kit: shared audio libraries and the base development shell";
+  description = "libs: shared audio libraries and the base development shell";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-unstable";

@@ -1,5 +1,5 @@
 /**
- * A line-oriented channel to an `ak-rpc` server. In Electron the preload script
+ * A line-oriented channel to an `mm-rpc` server. In Electron the preload script
  * provides one backed by IPC; tests can supply their own.
  */
 export interface Transport {
