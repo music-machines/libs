@@ -25,6 +25,19 @@ use crate::Stats;
 pub struct Transport {
     playing: AtomicBool,
     position: AtomicU64,
+    // Loop range, guarded by a sequence counter (odd while being written) so
+    // the audio thread never sees a start from one range and an end from another.
+    loop_seq: AtomicU64,
+    loop_enabled: AtomicBool,
+    loop_start: AtomicU64,
+    loop_end: AtomicU64,
+}
+
+/// A loop range in sample frames: `start` is included, `end` is not.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoopRange {
+    pub start: u64,
+    pub end: u64,
 }
 
 impl Transport {
@@ -32,7 +45,48 @@ impl Transport {
         Self {
             playing: AtomicBool::new(false),
             position: AtomicU64::new(0),
+            loop_seq: AtomicU64::new(0),
+            loop_enabled: AtomicBool::new(false),
+            loop_start: AtomicU64::new(0),
+            loop_end: AtomicU64::new(0),
         }
+    }
+
+    /// Loop `start..end` (frames) while playing. When the playhead reaches
+    /// `end` it continues at `start` with no gap, even in the middle of an
+    /// audio block. Returns false and changes nothing if the range is empty.
+    /// A playhead already past `end` plays on without looping.
+    pub fn set_loop(&self, start: u64, end: u64) -> bool {
+        if end <= start {
+            return false;
+        }
+        self.loop_seq.fetch_add(1, Ordering::AcqRel);
+        self.loop_start.store(start, Ordering::Relaxed);
+        self.loop_end.store(end, Ordering::Relaxed);
+        self.loop_enabled.store(true, Ordering::Relaxed);
+        self.loop_seq.fetch_add(1, Ordering::Release);
+        true
+    }
+
+    pub fn clear_loop(&self) {
+        self.loop_seq.fetch_add(1, Ordering::AcqRel);
+        self.loop_enabled.store(false, Ordering::Relaxed);
+        self.loop_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// The current loop range, if one is set.
+    pub fn loop_range(&self) -> Option<LoopRange> {
+        // Wait-free: if a writer is mid-update, report no loop for this call.
+        let before = self.loop_seq.load(Ordering::Acquire);
+        if before & 1 == 1 || !self.loop_enabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let range = LoopRange {
+            start: self.loop_start.load(Ordering::Relaxed),
+            end: self.loop_end.load(Ordering::Relaxed),
+        };
+        std::sync::atomic::fence(Ordering::Acquire);
+        (self.loop_seq.load(Ordering::Relaxed) == before).then_some(range)
     }
     pub fn play(&self) {
         self.playing.store(true, Ordering::Release);
@@ -169,12 +223,20 @@ impl GraphPlayer {
         match (&mut self.current, self.transport.is_playing()) {
             (Some(graph), true) => {
                 let ch = self.channels;
-                let start = self.transport.position();
+                let loop_range = self.transport.loop_range();
+                let first = self.transport.position();
+                let mut pos = first;
                 let mut done = 0;
                 while done < frames {
-                    let n = (frames - done).min(graph.max_block());
-                    let Ok(buf) = graph.process_at(start + done as u64, n) else {
+                    let mut n = (frames - done).min(graph.max_block());
+                    // Stop each render at the loop end so the wrap lands on the exact frame.
+                    let wrap = loop_range.filter(|r| pos < r.end);
+                    if let Some(r) = wrap {
+                        n = n.min((r.end - pos) as usize);
+                    }
+                    let Ok(buf) = graph.process_at(pos, n) else {
                         data[done * ch..].fill(0.0);
+                        pos += (frames - done) as u64;
                         break;
                     };
                     for i in 0..n {
@@ -188,10 +250,20 @@ impl GraphPlayer {
                         }
                     }
                     done += n;
+                    pos += n as u64;
+                    if let Some(r) = wrap {
+                        if pos == r.end {
+                            pos = r.start;
+                        }
+                    }
                 }
-                self.transport
-                    .position
-                    .fetch_add(frames as u64, Ordering::AcqRel);
+                // A seek made during this callback wins over our advance.
+                let _ = self.transport.position.compare_exchange(
+                    first,
+                    pos,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                );
             }
             _ => data.fill(0.0),
         }

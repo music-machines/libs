@@ -56,8 +56,14 @@ fn main() -> Result<()> {
 
 fn format_for(path: &Path) -> Result<Format> {
     let extension = path.extension().and_then(|e| e.to_str());
-    [Format::Wav, Format::Flac, Format::Mp3, Format::Ogg]
-        .into_iter()
-        .find(|f| extension.is_some_and(|e| e.eq_ignore_ascii_case(f.extension())))
-        .context("the output must end in .wav, .flac, .mp3 or .ogg")
+    [
+        Format::Wav,
+        Format::Flac,
+        Format::Mp3,
+        Format::Ogg,
+        Format::Opus,
+    ]
+    .into_iter()
+    .find(|f| extension.is_some_and(|e| e.eq_ignore_ascii_case(f.extension())))
+    .context("the output must end in .wav, .flac, .mp3, .ogg or .opus")
 }

@@ -5,7 +5,8 @@ Audio files in and out:
 - **Decode** WAV, AIFF, FLAC, MP3, Ogg Vorbis and other formats through
   Symphonia.
 - **Resample** with a band-limited resampler.
-- **Export** WAV or FLAC (24-bit), MP3 or Ogg Vorbis by running `ffmpeg`.
+- **Export** WAV, FLAC, MP3, Ogg Vorbis or Opus by running `ffmpeg`, with
+  per-format settings.
 - **Store** files by the BLAKE3 hash of their contents with `AssetStore`.
 
 ```rust,no_run
@@ -21,6 +22,40 @@ fn main() -> anyhow::Result<()> {
 }
 ```
 
+## Export settings
+
+`encode` uses the defaults. `encode_with` takes an `ExportOptions`:
+
+| Setting | Values | Default |
+|---|---|---|
+| `wav_bits` | `Pcm16`, `Pcm24`, `Float32` | `Pcm24` |
+| `flac_bits` | `Bits16`, `Bits24` | `Bits24` |
+| `flac_compression` | 0 (fast) to 12 (smallest); the audio is identical | 5 |
+| `mp3` | `Vbr(0..=9)` (0 is best) or `Cbr(32..=320)` kb/s | `Vbr(2)` |
+| `ogg_quality` | -1.0 to 10.0 | 5.0 |
+| `opus_kbps` | 6 to 510 | 128 |
+
+```rust,no_run
+use std::path::Path;
+use mm_core::AudioClip;
+use mm_media::{encode_with, ExportOptions, FlacBits, Format};
+
+fn save(clip: &AudioClip) -> anyhow::Result<()> {
+    let options = ExportOptions {
+        flac_bits: FlacBits::Bits16,
+        flac_compression: 8,
+        ..ExportOptions::default()
+    };
+    encode_with(clip, 2, Format::Flac, &options, Path::new("out.flac"), Path::new("ffmpeg"))
+}
+```
+
+Out-of-range values are rejected before `ffmpeg` starts. `Format::Opus` writes
+`.opus` (Opus in Ogg) and needs an `ffmpeg` built with `libopus`; Opus always
+runs at 48 kHz, so ffmpeg resamples other rates. Symphonia cannot decode Opus,
+so `load` does not read these files back. Dithering when reducing bit depth is
+not applied: 16-bit output is rounded by ffmpeg's converter.
+
 A complete program is in [`examples/convert.rs`](examples/convert.rs).
 
 ## Limits and safety
@@ -31,6 +66,6 @@ A complete program is in [`examples/convert.rs`](examples/convert.rs).
   decoded length. A server should also limit upload size, running time and
   concurrent decodes.
 - `ffmpeg` is only used to write files. It receives raw samples on standard
-  input and never reads the source file. MP3 and Ogg output need its
-  `libmp3lame` and `libvorbis` encoders. If you distribute `ffmpeg`, check the
+  input and never reads the source file. MP3, Ogg and Opus output need its
+  `libmp3lame`, `libvorbis` and `libopus` encoders. If you distribute `ffmpeg`, check the
   license of your build.

@@ -23,6 +23,7 @@ fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
     let (mut device, mut seconds, mut out) = (None, 3.0f32, PathBuf::from("recordings"));
     let (mut monitor, mut tone) = (false, false);
+    let mut rate: Option<u32> = None;
     while let Some(a) = args.next() {
         match a.as_str() {
             "--list" => {
@@ -43,6 +44,7 @@ fn main() -> Result<()> {
             "--out" => out = args.next().ok_or_else(|| anyhow!("--out DIR"))?.into(),
             "--monitor" => monitor = true,
             "--tone" => tone = true,
+            "--rate" => rate = Some(args.next().ok_or_else(|| anyhow!("--rate HZ"))?.parse()?),
             other => return Err(anyhow!("unknown argument {other}")),
         }
     }
@@ -55,18 +57,20 @@ fn main() -> Result<()> {
     if tone {
         record_tone(cfg, seconds)
     } else {
-        record_device(cfg, device, seconds, monitor)
+        record_device(cfg, device, rate, seconds, monitor)
     }
 }
 
 fn record_device(
     cfg: RecorderConfig,
     device: Option<String>,
+    rate: Option<u32>,
     seconds: f32,
     monitor: bool,
 ) -> Result<()> {
     let opts = InputOptions {
         device,
+        sample_rate: rate,
         ..Default::default()
     };
     let mut input = open_input(&opts, cfg)?;

@@ -56,6 +56,9 @@ pub struct InputOptions {
     pub device: Option<String>,
     /// Requested buffer size in frames. `None` = device default.
     pub buffer_frames: Option<u32>,
+    /// Requested sample rate. `None` = the device default. Fails if the device
+    /// cannot run at it; see [`crate::input_sample_rates`].
+    pub sample_rate: Option<u32>,
 }
 
 /// An open input stream and the recorder it feeds. The stream runs, and meters
@@ -68,22 +71,42 @@ pub struct RecordingInput {
     pub stats: Arc<InputStats>,
 }
 
-/// Open an input device and attach a recorder to it.
-pub fn open_input(opts: &InputOptions, cfg: RecorderConfig) -> Result<RecordingInput> {
-    let host = pick_host(opts.host.as_deref())?;
-    let device = match &opts.device {
+pub(crate) fn find_input_device(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device> {
+    match name {
         None => host
             .default_input_device()
-            .ok_or_else(|| anyhow!("no default input device on {:?}", host.id()))?,
+            .ok_or_else(|| anyhow!("no default input device on {:?}", host.id())),
         Some(want) => host
             .input_devices()?
             .find(|d| {
                 d.name()
-                    .is_ok_and(|n| n == *want || n.eq_ignore_ascii_case(want))
+                    .is_ok_and(|n| n == want || n.eq_ignore_ascii_case(want))
             })
-            .ok_or_else(|| anyhow!("input device '{want}' not found on {:?}", host.id()))?,
-    };
-    let supported = device.default_input_config()?;
+            .ok_or_else(|| anyhow!("input device '{want}' not found on {:?}", host.id())),
+    }
+}
+
+/// Open an input device and attach a recorder to it.
+pub fn open_input(opts: &InputOptions, cfg: RecorderConfig) -> Result<RecordingInput> {
+    let host = pick_host(opts.host.as_deref())?;
+    let device = find_input_device(&host, opts.device.as_deref())?;
+    let mut supported = device.default_input_config()?;
+    if let Some(rate) = opts.sample_rate.filter(|&r| r != supported.sample_rate().0) {
+        let ranges = crate::rates::input_ranges(&device)?;
+        let i = crate::rates::pick_range(&ranges, supported.channels(), rate)
+            .ok_or_else(|| crate::rates::no_such_rate("input device", rate, &ranges))?;
+        let want = ranges[i];
+        supported = device
+            .supported_input_configs()?
+            .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+            .find(|c| {
+                c.channels() == want.channels
+                    && c.min_sample_rate().0 <= rate
+                    && rate <= c.max_sample_rate().0
+            })
+            .ok_or_else(|| crate::rates::no_such_rate("input device", rate, &ranges))?
+            .with_sample_rate(cpal::SampleRate(rate));
+    }
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return Err(anyhow!(
             "only f32 input supported for now, got {:?}",
