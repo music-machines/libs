@@ -5,12 +5,14 @@
 
 pub mod input;
 pub mod live;
+pub mod rates;
 pub mod record;
 
 pub use input::{
     list_input_devices, open_input, play_monitor, InputDeviceInfo, InputOptions, MonitorOutput,
     RecordingInput,
 };
+pub use rates::{common_rates, input_sample_rates, output_sample_rates, SampleRateRange};
 pub use record::{
     InputProcessor, InputStats, MonitorTap, RecordChannels, Recorder, RecorderConfig, StartAt, Take,
 };
@@ -62,6 +64,9 @@ pub struct Config {
     pub host: Option<String>,
     /// Requested buffer size in frames. `None` = device default.
     pub buffer_frames: Option<u32>,
+    /// Requested sample rate. `None` = the device default. Fails if the device
+    /// cannot run at it; see [`output_sample_rates`].
+    pub sample_rate: Option<u32>,
     /// Synthetic DSP load as a fraction of the buffer period (0.0..), for stress testing.
     pub load: f32,
     /// For `play_graph`: leave the transport paused until told to play.
@@ -75,6 +80,7 @@ impl Config {
         Self {
             host: None,
             buffer_frames: None,
+            sample_rate: None,
             load: 0.0,
             start_paused: false,
             freq: 440.0,
@@ -192,7 +198,23 @@ fn open_output(cfg: &Config) -> Result<Output> {
     let device = host
         .default_output_device()
         .ok_or_else(|| anyhow!("no default output device on {:?}", host.id()))?;
-    let supported = device.default_output_config()?;
+    let mut supported = device.default_output_config()?;
+    if let Some(rate) = cfg.sample_rate.filter(|&r| r != supported.sample_rate().0) {
+        let ranges = rates::output_ranges(&device)?;
+        let i = rates::pick_range(&ranges, supported.channels(), rate)
+            .ok_or_else(|| rates::no_such_rate("output device", rate, &ranges))?;
+        let want = ranges[i];
+        supported = device
+            .supported_output_configs()?
+            .filter(|c| c.sample_format() == cpal::SampleFormat::F32)
+            .find(|c| {
+                c.channels() == want.channels
+                    && c.min_sample_rate().0 <= rate
+                    && rate <= c.max_sample_rate().0
+            })
+            .ok_or_else(|| rates::no_such_rate("output device", rate, &ranges))?
+            .with_sample_rate(cpal::SampleRate(rate));
+    }
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return Err(anyhow!(
             "only f32 output supported for now, got {:?}",

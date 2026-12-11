@@ -32,6 +32,22 @@ Sound plays while the returned `LivePlayer` is alive. Call
 `player.graph.collect()` now and then to free replaced graphs; `publish` also
 does this.
 
+## Sample rate
+
+By default a device runs at its default rate, which `DeviceInfo::sample_rate`
+reports and `play_graph` passes to your `make` closure so media can be
+resampled to match. To open a project at another rate, set
+`Config::sample_rate` (output) or `InputOptions::sample_rate` (input) to a rate
+the device supports. A device that cannot run at it makes the open call fail
+with an error naming the common rates it does accept, rather than silently
+using another one. `output_sample_rates(host)` and
+`input_sample_rates(host, device)` return the supported spans per channel count
+(`f32` formats only), and `common_rates(&ranges)` reduces them to the usual
+rates such as 44.1, 48 and 96 kHz. Recording follows the input rate, so use the
+same rate on both sides if you monitor. Drivers can still reject a rate that
+they advertise. Choosing and reporting rates is unit-tested; applying a rate to
+real hardware is not.
+
 ## Looping
 
 `Transport::set_loop(start, end)` loops the frames `start..end` (the end is
@@ -121,7 +137,6 @@ record a generated tone without a device. Run the example with `--list`, or
 - Playback and recording are separate streams. There is no duplex stream and no
   latency compensation.
 - Devices must offer `f32` samples, for input and output.
-- The input device's default sample rate is used. There is no rate selection.
 - Only Linux has been used for development, with the ALSA and JACK hosts
   available.
 - Automated tests drive the processing code without opening a device. Opening a
