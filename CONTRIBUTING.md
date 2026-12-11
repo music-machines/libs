@@ -83,17 +83,62 @@ Reusable audio code belongs here. Project formats, editing behavior and user
 interfaces belong in the applications that use these libraries. Nothing here may
 depend on an application.
 
-Some applications that use these libraries aren't public. You can't test your
-change against them, so maintainers will. This can lead to review comments about
-uses you can't see; maintainers will explain what the library needs to support.
+The applications that use these libraries aren't public yet; they will be open
+source. You can't test your change against them, so maintainers will. This can lead
+to review comments about uses you can't see; they'll explain what the library needs
+to support.
 
 For a large change or a new crate, open an issue first. A new Rust crate goes in
 `crates/` and in the `members` list of the root `Cargo.toml`. A new TypeScript
 package goes in `packages/`.
 
+## Sign your commits (DCO)
+
+We use the [Developer Certificate of Origin](https://developercertificate.org)
+(DCO) instead of a contributor license agreement. It is a short statement that you
+wrote your contribution, or otherwise have the right to submit it under this
+project's license. You keep your copyright.
+
+Add a `Signed-off-by` line to every commit by passing `-s`:
+
+```sh
+git commit -s -m "Fix the fade-out length"
+```
+
+This appends `Signed-off-by: Your Name <you@example.com>`, using the name and email
+from your git configuration. Use your real name. If you forgot, amend the last
+commit with `git commit --amend -s --no-edit`, or sign several with
+`git rebase --signoff origin/main` and then `git push --force-with-lease` to your
+own branch.
+
+By signing off you certify the following (Developer Certificate of Origin 1.1):
+
+> (a) The contribution was created in whole or in part by me and I have the right
+> to submit it under the open source license indicated in the file; or
+>
+> (b) The contribution is based upon previous work that, to the best of my
+> knowledge, is covered under an appropriate open source license and I have the
+> right under that license to submit that work with modifications, whether created
+> in whole or in part by me, under the same open source license (unless I am
+> permitted to submit under a different license), as indicated in the file; or
+>
+> (c) The contribution was provided directly to me by some other person who
+> certified (a), (b) or (c) and I have not modified it.
+>
+> (d) I understand and agree that this project and the contribution are public and
+> that a record of the contribution (including all personal information I submit
+> with it, including my sign-off) is maintained indefinitely and may be
+> redistributed consistent with this project or the license(s) involved.
+
 ## License of contributions
 
 Contributions are licensed under [MPL-2.0](LICENSE), the same as the project. By
-submitting one, you agree to that and confirm that you have the right to submit
-it. There is no contributor license agreement or sign-off requirement. Only add
-dependencies whose licenses are compatible.
+signing off a contribution, you agree to that and confirm that you have the right
+to submit it. There is no contributor license agreement; the sign-off is the whole
+requirement. Only add dependencies whose licenses are compatible.
+
+The sign-off isn't checked automatically yet. Maintainers check it by hand during
+review, and will ask you to add it if it's missing.
+
+Please also follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security
+problems as described in [SECURITY.md](SECURITY.md), not in a public issue.
