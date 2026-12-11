@@ -109,3 +109,51 @@ fn peak_meter_sees_negative_samples_and_ignores_nan() {
         assert_eq!(h.take(), expected, "input {level}");
     }
 }
+
+struct Ones;
+impl Node for Ones {
+    fn process(&mut self, _: &Buf, out: &mut Buf, n: usize) {
+        out.l[..n].fill(1.0);
+        out.r[..n].fill(1.0);
+    }
+}
+
+fn pan_graph(handle: PanHandle) -> Compiled {
+    let mut g = GraphBuilder::new();
+    let src = g.add(Ones);
+    let pan = g.add(Pan::new(handle, 48_000.0));
+    g.connect(src, pan);
+    g.compile(pan, 128).unwrap()
+}
+
+#[test]
+fn pan_node_balances_and_never_boosts() {
+    let mut c = pan_graph(PanHandle::new(0.5));
+    let out = c.process(128).unwrap();
+    assert!(out.l[..128].iter().all(|&x| x == 0.5));
+    assert!(out.r[..128].iter().all(|&x| x == 1.0));
+    let mut c = pan_graph(PanHandle::new(0.0));
+    let out = c.process(128).unwrap();
+    assert!(out.l[..128].iter().chain(&out.r[..128]).all(|&x| x == 1.0));
+}
+
+#[test]
+fn pan_node_ramps_across_blocks_without_a_jump() {
+    let handle = PanHandle::new(0.0);
+    let mut c = pan_graph(handle.clone());
+    c.process(128).unwrap();
+    handle.set(1.0);
+    // The ramp takes 480 frames, so it spans several 128-frame blocks.
+    let mut left = Vec::new();
+    for _ in 0..5 {
+        left.extend_from_slice(&c.process(128).unwrap().l[..128]);
+    }
+    assert_eq!(left[0], 1.0, "the first frame still has the old gain");
+    let biggest_step = left
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0, f32::max);
+    assert!(biggest_step < 0.01, "no jumps: {biggest_step}");
+    assert!(left.windows(2).all(|w| w[1] <= w[0]));
+    assert_eq!(left[639], 0.0);
+}

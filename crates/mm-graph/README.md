@@ -24,6 +24,11 @@ fn main() -> Result<(), mm_graph::GraphError> {
 }
 ```
 
+Built-in nodes: `SineSource`, `Gain`, `Bus`, `PeakMeter` and `Pan`. `Pan` is a
+stereo balance that turns the far side down and never boosts, with its position
+set from any thread through a `PanHandle`. Changes ramp over 10 ms, so they do
+not click. The law is documented in [`mm-dsp`](../mm-dsp/README.md#pan-law).
+
 To play clips on a timeline, add a `ClipPlayer` from `mm-playback` and call
 `process_at` with the playhead. To hear a graph, see
 [`mm-engine`](../mm-engine/README.md).

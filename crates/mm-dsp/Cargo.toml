@@ -4,4 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Allocation-free DSP primitives: oscillator, biquad filter and compressor"
+description = "Allocation-free DSP primitives: oscillator, filter, compressor, delay, reverb and pan"
+
+[dev-dependencies]
+mm-testing.workspace = true
