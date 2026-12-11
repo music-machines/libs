@@ -77,11 +77,10 @@ Reusable audio code belongs here. Project formats, editing behavior and user
 interfaces belong in the applications that use these libraries. Nothing here may
 depend on an application.
 
-The applications that use these libraries, such as
-[`cut`](https://github.com/music-machines/cut) and
-[`daw`](https://github.com/music-machines/daw), are open source too. Maintainers
-check changes against them, which can lead to review comments about uses you
-haven't seen; they'll explain what the library needs to support.
+The applications that use these libraries aren't public yet; they will be open
+source. You can't test your change against them, so maintainers will. This can lead
+to review comments about uses you can't see; they'll explain what the library needs
+to support.
 
 For a large change or a new crate, open an issue first. A new Rust crate goes in
 `crates/` and in the `members` list of the root `Cargo.toml`. A new TypeScript
@@ -131,6 +130,9 @@ Contributions are licensed under [MPL-2.0](LICENSE), the same as the project. By
 signing off a contribution, you agree to that and confirm that you have the right
 to submit it. There is no contributor license agreement; the sign-off is the whole
 requirement. Only add dependencies whose licenses are compatible.
+
+The sign-off isn't checked automatically yet. Maintainers check it by hand during
+review, and will ask you to add it if it's missing.
 
 Please also follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security
 problems as described in [SECURITY.md](SECURITY.md), not in a public issue.
