@@ -550,6 +550,9 @@ version = "0.0.1"
 [[package]]
 name = "mm-dsp"
 version = "0.0.1"
+dependencies = [
+ "mm-testing",
+]
 
 [[package]]
 name = "mm-engine"

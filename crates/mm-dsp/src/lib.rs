@@ -1,4 +1,23 @@
 //! Allocation-free DSP primitives. Everything here is safe to call on the audio thread.
+//!
+//! - [`Sine`], an oscillator
+//! - [`Biquad`], with low-pass, high-pass, peak and shelf filters
+//! - [`Compressor`], a stereo-linked feed-forward compressor
+//! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
+//! - [`Reverb`], a stereo reverb (Schroeder/Moorer style)
+//! - [`Panner`] and [`balance_gains`], a stereo balance with click-free changes
+//!
+//! Types that own buffers ([`Delay`], [`Reverb`]) allocate once in `new`, so
+//! build them off the audio thread. Everything after that, including changing
+//! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
+
+mod delay;
+mod pan;
+mod reverb;
+
+pub use delay::{Delay, MAX_DELAY_MS};
+pub use pan::{balance_gains, Panner};
+pub use reverb::Reverb;
 
 /// Phase-accumulating sine oscillator.
 pub struct Sine {
@@ -292,3 +311,8 @@ mod tests {
         assert!(first > 0.9, "attack lets the first sample through: {first}");
     }
 }
+
+// Compiles the README's Rust example as part of `cargo test`.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct Readme;
