@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Native audio output through cpal, with a transport and live graph replacement"
+description = "Native audio output and input through cpal, with a transport, live graph replacement and recording"
 
 [dependencies]
 cpal.workspace = true
@@ -12,6 +12,8 @@ anyhow.workspace = true
 mm-dsp = { path = "../mm-dsp" }
 mm-graph = { path = "../mm-graph" }
 rtrb = "0.3"
+hound.workspace = true
+mm-media = { path = "../mm-media" }
 
 [dev-dependencies]
 mm-testing.workspace = true

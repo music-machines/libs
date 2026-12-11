@@ -1,0 +1,179 @@
+//! Input devices: enumeration, selection and an input stream feeding a
+//! [`Recorder`].
+
+use std::sync::Arc;
+
+use anyhow::{anyhow, Result};
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+
+use crate::record::{InputStats, MonitorTap, Recorder, RecorderConfig};
+use crate::{pick_host, DeviceInfo};
+
+/// An input device as reported by a host.
+#[derive(Clone, Debug)]
+pub struct InputDeviceInfo {
+    pub host: String,
+    pub name: String,
+    pub is_default: bool,
+    /// Channels of the device's default input configuration.
+    pub channels: u16,
+    pub sample_rate: u32,
+}
+
+/// Every input device on every available host. Devices that cannot report a
+/// default configuration are skipped.
+pub fn list_input_devices() -> Vec<InputDeviceInfo> {
+    let mut out = Vec::new();
+    for id in cpal::available_hosts() {
+        let Ok(host) = cpal::host_from_id(id) else {
+            continue;
+        };
+        let default = host.default_input_device().and_then(|d| d.name().ok());
+        let Ok(devices) = host.input_devices() else {
+            continue;
+        };
+        for d in devices {
+            let (Ok(name), Ok(cfg)) = (d.name(), d.default_input_config()) else {
+                continue;
+            };
+            out.push(InputDeviceInfo {
+                host: format!("{id:?}"),
+                is_default: default.as_deref() == Some(name.as_str()),
+                name,
+                channels: cfg.channels(),
+                sample_rate: cfg.sample_rate().0,
+            });
+        }
+    }
+    out
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct InputOptions {
+    /// Host name, e.g. "Alsa" or "Jack". `None` = platform default.
+    pub host: Option<String>,
+    /// Device name as listed by [`list_input_devices`]. `None` = host default.
+    pub device: Option<String>,
+    /// Requested buffer size in frames. `None` = device default.
+    pub buffer_frames: Option<u32>,
+}
+
+/// An open input stream and the recorder it feeds. The stream runs, and meters
+/// and monitors, from [`open_input`] until this is dropped; takes are only
+/// written between `recorder.start` and `recorder.stop`.
+pub struct RecordingInput {
+    _stream: cpal::Stream,
+    pub info: DeviceInfo,
+    pub recorder: Recorder,
+    pub stats: Arc<InputStats>,
+}
+
+/// Open an input device and attach a recorder to it.
+pub fn open_input(opts: &InputOptions, cfg: RecorderConfig) -> Result<RecordingInput> {
+    let host = pick_host(opts.host.as_deref())?;
+    let device = match &opts.device {
+        None => host
+            .default_input_device()
+            .ok_or_else(|| anyhow!("no default input device on {:?}", host.id()))?,
+        Some(want) => host
+            .input_devices()?
+            .find(|d| {
+                d.name()
+                    .is_ok_and(|n| n == *want || n.eq_ignore_ascii_case(want))
+            })
+            .ok_or_else(|| anyhow!("input device '{want}' not found on {:?}", host.id()))?,
+    };
+    let supported = device.default_input_config()?;
+    if supported.sample_format() != cpal::SampleFormat::F32 {
+        return Err(anyhow!(
+            "only f32 input supported for now, got {:?}",
+            supported.sample_format()
+        ));
+    }
+    let sample_rate = supported.sample_rate().0;
+    let channels = supported.channels();
+    let mut stream_cfg: cpal::StreamConfig = supported.into();
+    if let Some(n) = opts.buffer_frames {
+        stream_cfg.buffer_size = cpal::BufferSize::Fixed(n);
+    }
+
+    let (recorder, mut processor) = Recorder::new(cfg, sample_rate, channels)?;
+    let stats = recorder.stats();
+    let err_stats = stats.clone();
+    let stream = device.build_input_stream(
+        &stream_cfg,
+        move |data: &[f32], _| processor.process(data),
+        move |err| {
+            err_stats
+                .device_errors
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            eprintln!("audio input error: {err}");
+        },
+        None,
+    )?;
+    stream.play()?;
+    Ok(RecordingInput {
+        _stream: stream,
+        info: DeviceInfo {
+            host: format!("{:?}", host.id()),
+            name: device.name().unwrap_or_default(),
+            sample_rate,
+            channels,
+            buffer_frames: opts.buffer_frames,
+        },
+        recorder,
+        stats,
+    })
+}
+
+/// Output stream that plays a [`MonitorTap`] on a device, for hearing the input
+/// while recording. Mix the tap into your own output callback instead if you
+/// already have one; this is for programs that have none.
+pub struct MonitorOutput {
+    _stream: cpal::Stream,
+    pub info: DeviceInfo,
+}
+
+/// Open the default output device of `host` and play `tap` on it. The output
+/// device must run at `sample_rate`, because no resampling happens.
+pub fn play_monitor(
+    mut tap: MonitorTap,
+    host: Option<&str>,
+    sample_rate: u32,
+) -> Result<MonitorOutput> {
+    let host = pick_host(host)?;
+    let device = host
+        .default_output_device()
+        .ok_or_else(|| anyhow!("no default output device on {:?}", host.id()))?;
+    let supported = device.default_output_config()?;
+    if supported.sample_format() != cpal::SampleFormat::F32 {
+        return Err(anyhow!("only f32 output supported for now"));
+    }
+    if supported.sample_rate().0 != sample_rate {
+        return Err(anyhow!(
+            "output runs at {} Hz but the input at {sample_rate} Hz",
+            supported.sample_rate().0
+        ));
+    }
+    let channels = supported.channels();
+    let stream = device.build_output_stream(
+        &supported.into(),
+        move |data: &mut [f32], _| {
+            data.fill(0.0);
+            tap.mix_into(data, channels as usize);
+        },
+        |err| eprintln!("audio stream error: {err}"),
+        None,
+    )?;
+    stream.play()?;
+    Ok(MonitorOutput {
+        _stream: stream,
+        info: DeviceInfo {
+            host: format!("{:?}", host.id()),
+            name: device.name().unwrap_or_default(),
+            sample_rate,
+            channels,
+            buffer_frames: None,
+        },
+    })
+}

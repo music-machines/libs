@@ -3,7 +3,17 @@
 //! Rules for anything running inside the callback: no allocation, no locks,
 //! no syscalls. Cross-thread state goes through atomics.
 
+pub mod input;
 pub mod live;
+pub mod record;
+
+pub use input::{
+    list_input_devices, open_input, play_monitor, InputDeviceInfo, InputOptions, MonitorOutput,
+    RecordingInput,
+};
+pub use record::{
+    InputProcessor, InputStats, MonitorTap, RecordChannels, Recorder, RecorderConfig, StartAt, Take,
+};
 
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
@@ -106,7 +116,7 @@ pub fn list_devices() -> Vec<String> {
     out
 }
 
-fn pick_host(name: Option<&str>) -> Result<cpal::Host> {
+pub(crate) fn pick_host(name: Option<&str>) -> Result<cpal::Host> {
     match name {
         None => Ok(cpal::default_host()),
         Some(n) => {
