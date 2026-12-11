@@ -23,7 +23,7 @@ mod encode;
 mod resample;
 mod store;
 
-pub use encode::{encode, Format};
+pub use encode::{encode, encode_with, ExportOptions, FlacBits, Format, Mp3Quality, WavBits};
 pub use mm_core::{AudioClip, SampleSource};
 pub use resample::resample;
 pub use store::{AssetId, AssetStore};

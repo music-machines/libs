@@ -1,7 +1,10 @@
 use std::path::{Path, PathBuf};
 
 use mm_core::AudioClip;
-use mm_media::{encode, load, load_limited, AssetId, AssetStore, Format};
+use mm_media::{
+    encode, encode_with, load, load_limited, AssetId, AssetStore, ExportOptions, FlacBits, Format,
+    Mp3Quality, WavBits,
+};
 
 fn dir(name: &str) -> PathBuf {
     let d = std::env::temp_dir().join(format!("mm-media-{}-{name}", std::process::id()));
@@ -124,4 +127,195 @@ fn asset_ids_cannot_escape_the_store() {
         assert!(bad.parse::<AssetId>().is_err(), "{bad}");
     }
     assert!("0f".repeat(32).parse::<AssetId>().is_ok());
+}
+
+fn size(p: &Path) -> u64 {
+    std::fs::metadata(p).unwrap().len()
+}
+
+fn noisy(frames: usize) -> AudioClip {
+    // Deterministic noise, so compression and quality settings change sizes.
+    let mut x = 12345u32;
+    let mut next = || {
+        x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+        (x >> 8) as f32 / (1 << 24) as f32 - 0.5
+    };
+    let l: Vec<f32> = (0..frames).map(|_| next() * 0.5).collect();
+    let r: Vec<f32> = (0..frames).map(|_| next() * 0.5).collect();
+    AudioClip {
+        sample_rate: 48_000,
+        l,
+        r,
+    }
+}
+
+fn opts() -> ExportOptions {
+    ExportOptions::default()
+}
+
+#[test]
+fn flac_bit_depth_and_compression_level() {
+    let d = dir("flac");
+    let clip = noisy(48_000);
+    let ff = Path::new("ffmpeg");
+    let write = |name: &str, o: ExportOptions| {
+        let p = d.join(name);
+        encode_with(&clip, 2, Format::Flac, &o, &p, ff).unwrap();
+        p
+    };
+    let b24 = write("24.flac", opts());
+    let b16 = write(
+        "16.flac",
+        ExportOptions {
+            flac_bits: FlacBits::Bits16,
+            ..opts()
+        },
+    );
+    assert!(size(&b16) < size(&b24), "16-bit should be smaller");
+    // Lossless at the chosen depth.
+    let back = load(&b16).unwrap();
+    let step = 1.0 / 32_768.0;
+    assert!(back
+        .l
+        .iter()
+        .zip(&clip.l)
+        .all(|(a, b)| (a - b).abs() <= step));
+
+    let fast = write(
+        "fast.flac",
+        ExportOptions {
+            flac_compression: 0,
+            ..opts()
+        },
+    );
+    let small = write(
+        "small.flac",
+        ExportOptions {
+            flac_compression: 12,
+            ..opts()
+        },
+    );
+    assert!(size(&small) <= size(&fast));
+    // The compression level never changes the audio.
+    assert_eq!(load(&small).unwrap().l, load(&fast).unwrap().l);
+}
+
+#[test]
+fn wav_bit_depths() {
+    let d = dir("wav");
+    let clip = tone(4_800);
+    let ff = Path::new("ffmpeg");
+    let mut sizes = Vec::new();
+    for bits in [WavBits::Pcm16, WavBits::Pcm24, WavBits::Float32] {
+        let p = d.join(format!("{bits:?}.wav"));
+        let o = ExportOptions {
+            wav_bits: bits,
+            ..opts()
+        };
+        encode_with(&clip, 2, Format::Wav, &o, &p, ff).unwrap();
+        sizes.push(size(&p));
+        let back = load(&p).unwrap();
+        assert!((rms(&back.l) - rms(&clip.l)).abs() < 0.001);
+    }
+    assert!(sizes[0] < sizes[1] && sizes[1] < sizes[2], "{sizes:?}");
+}
+
+#[test]
+fn mp3_and_ogg_quality_settings_change_the_size() {
+    let d = dir("lossy");
+    let clip = noisy(48_000);
+    let ff = Path::new("ffmpeg");
+    let enc = |name: &str, f: Format, o: ExportOptions| {
+        let p = d.join(name);
+        encode_with(&clip, 2, f, &o, &p, ff).unwrap();
+        size(&p)
+    };
+    let mp3 = |m| ExportOptions { mp3: m, ..opts() };
+    assert!(
+        enc("a.mp3", Format::Mp3, mp3(Mp3Quality::Vbr(0)))
+            > enc("b.mp3", Format::Mp3, mp3(Mp3Quality::Vbr(9)))
+    );
+    assert!(
+        enc("c.mp3", Format::Mp3, mp3(Mp3Quality::Cbr(256)))
+            > enc("d.mp3", Format::Mp3, mp3(Mp3Quality::Cbr(64)))
+    );
+    let ogg = |q| ExportOptions {
+        ogg_quality: q,
+        ..opts()
+    };
+    assert!(enc("a.ogg", Format::Ogg, ogg(8.0)) > enc("b.ogg", Format::Ogg, ogg(0.0)));
+}
+
+#[test]
+fn opus_export_at_several_bitrates_and_rates() {
+    let d = dir("opus");
+    let ff = Path::new("ffmpeg");
+    let clip = noisy(48_000);
+    let at = |kbps| {
+        let p = d.join(format!("{kbps}.opus"));
+        let o = ExportOptions {
+            opus_kbps: kbps,
+            ..opts()
+        };
+        encode_with(&clip, 2, Format::Opus, &o, &p, ff).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        assert!(bytes.starts_with(b"OggS"));
+        assert!(bytes.windows(8).any(|w| w == b"OpusHead"));
+        bytes.len()
+    };
+    assert!(at(160) > at(32));
+
+    // A rate Opus does not natively use is resampled by ffmpeg.
+    let mut odd = tone(44_100);
+    odd.sample_rate = 44_100;
+    encode(&odd, 1, Format::Opus, &d.join("odd.opus"), ff).unwrap();
+}
+
+#[test]
+fn out_of_range_settings_are_rejected_before_running_ffmpeg() {
+    let d = dir("invalid");
+    let clip = tone(100);
+    // A missing ffmpeg would give a different error, so this proves validation came first.
+    let nowhere = Path::new("/nonexistent/ffmpeg");
+    let bad = [
+        (
+            Format::Flac,
+            ExportOptions {
+                flac_compression: 13,
+                ..opts()
+            },
+        ),
+        (
+            Format::Mp3,
+            ExportOptions {
+                mp3: Mp3Quality::Vbr(10),
+                ..opts()
+            },
+        ),
+        (
+            Format::Mp3,
+            ExportOptions {
+                mp3: Mp3Quality::Cbr(8),
+                ..opts()
+            },
+        ),
+        (
+            Format::Ogg,
+            ExportOptions {
+                ogg_quality: 11.0,
+                ..opts()
+            },
+        ),
+        (
+            Format::Opus,
+            ExportOptions {
+                opus_kbps: 1000,
+                ..opts()
+            },
+        ),
+    ];
+    for (f, o) in bad {
+        let e = encode_with(&clip, 2, f, &o, &d.join("x"), nowhere).unwrap_err();
+        assert!(!e.to_string().contains("starting"), "{f:?}: {e}");
+    }
 }
