@@ -28,7 +28,7 @@ pub struct Transport {
 }
 
 impl Transport {
-    fn new() -> Self {
+    pub fn new() -> Self {
         Self {
             playing: AtomicBool::new(false),
             position: AtomicU64::new(0),
@@ -49,6 +49,12 @@ impl Transport {
     }
     pub fn seek(&self, frame: u64) {
         self.position.store(frame, Ordering::Release);
+    }
+}
+
+impl Default for Transport {
+    fn default() -> Self {
+        Self::new()
     }
 }
 

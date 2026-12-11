@@ -560,8 +560,10 @@ version = "0.0.1"
 dependencies = [
  "anyhow",
  "cpal",
+ "hound",
  "mm-dsp",
  "mm-graph",
+ "mm-media",
  "mm-testing",
  "rtrb",
 ]
