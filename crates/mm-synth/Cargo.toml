@@ -1,0 +1,17 @@
+[package]
+name = "mm-synth"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Polyphonic subtractive synth and sampler instruments for the mm-midi scheduler"
+
+[dependencies]
+mm-core.workspace = true
+mm-dsp = { path = "../mm-dsp" }
+mm-midi = { path = "../mm-midi" }
+
+[dev-dependencies]
+mm-graph.workspace = true
+mm-testing.workspace = true
+hound.workspace = true

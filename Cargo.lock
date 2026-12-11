@@ -589,6 +589,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-midi"
+version = "0.0.1"
+dependencies = [
+ "mm-core",
+ "mm-graph",
+ "mm-testing",
+ "rtrb",
+]
+
+[[package]]
 name = "mm-playback"
 version = "0.0.1"
 dependencies = [
@@ -604,6 +614,18 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "mm-synth"
+version = "0.0.1"
+dependencies = [
+ "hound",
+ "mm-core",
+ "mm-dsp",
+ "mm-graph",
+ "mm-midi",
+ "mm-testing",
 ]
 
 [[package]]

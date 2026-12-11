@@ -1,0 +1,15 @@
+[package]
+name = "mm-midi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MIDI events, clips and tempo maps, SMF import and export, and a sample-accurate scheduler for the render graph"
+
+[dependencies]
+mm-core.workspace = true
+mm-graph.workspace = true
+rtrb = "0.3"
+
+[dev-dependencies]
+mm-testing.workspace = true

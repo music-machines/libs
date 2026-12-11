@@ -1,0 +1,124 @@
+use mm_graph::{Buf, Node};
+use rtrb::{Consumer, Producer, RingBuffer};
+
+use crate::clip::FrameEvent;
+use crate::event::MidiMessage;
+
+/// A sound source driven by MIDI. Implementations must not allocate, lock or
+/// block in any method.
+pub trait Instrument: Send {
+    /// Handle one message, immediately.
+    fn event(&mut self, msg: MidiMessage);
+
+    /// Add `l.len()` frames of output to `l` and `r` (they are already cleared
+    /// or hold other sources, so add, never overwrite).
+    fn render(&mut self, l: &mut [f32], r: &mut [f32]);
+
+    /// Release every sounding note, as MIDI "all notes off" does (the notes
+    /// still go through their release stage).
+    fn all_notes_off(&mut self);
+}
+
+impl Instrument for Box<dyn Instrument> {
+    fn event(&mut self, msg: MidiMessage) {
+        (**self).event(msg)
+    }
+    fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
+        (**self).render(l, r)
+    }
+    fn all_notes_off(&mut self) {
+        (**self).all_notes_off()
+    }
+}
+
+const LIVE_CAPACITY: usize = 256;
+
+/// Graph node that plays a scheduled list of events into an [`Instrument`].
+///
+/// Each event is delivered at its exact frame: a block is rendered in pieces,
+/// split at the event positions. The playhead comes from the graph's
+/// `process_at`, so seeking and looping work. After a jump of the playhead
+/// (anything other than "the next frame") sounding notes are released and the
+/// latest controller, pitch-bend and program values before the new position
+/// are re-sent, so a seek in the middle of a piece sounds right.
+pub struct MidiNode<I: Instrument> {
+    instrument: I,
+    events: Vec<FrameEvent>,
+    expected: Option<u64>,
+    live: Consumer<MidiMessage>,
+    live_tx: Option<Producer<MidiMessage>>,
+}
+
+impl<I: Instrument> MidiNode<I> {
+    /// `events` must be sorted by frame, as [`crate::MidiClip::schedule`]
+    /// returns them.
+    pub fn new(instrument: I, events: Vec<FrameEvent>) -> Self {
+        debug_assert!(events.windows(2).all(|w| w[0].frame <= w[1].frame));
+        let (tx, rx) = RingBuffer::new(LIVE_CAPACITY);
+        Self {
+            instrument,
+            events,
+            expected: None,
+            live: rx,
+            live_tx: Some(tx),
+        }
+    }
+
+    /// The queue for playing the instrument live (a keyboard, an on-screen
+    /// piano). Messages are applied at the start of the next block, not at a
+    /// frame inside it. Returns it once; keep it before adding the node to a
+    /// graph.
+    pub fn take_live_sender(&mut self) -> Option<Producer<MidiMessage>> {
+        self.live_tx.take()
+    }
+
+    fn jump(&mut self, position: u64) {
+        self.instrument.all_notes_off();
+        for e in self.events.iter().take_while(|e| e.frame < position) {
+            if matches!(
+                e.msg,
+                MidiMessage::ControlChange { .. }
+                    | MidiMessage::PitchBend { .. }
+                    | MidiMessage::ProgramChange { .. }
+            ) {
+                self.instrument.event(e.msg);
+            }
+        }
+    }
+}
+
+impl<I: Instrument> Node for MidiNode<I> {
+    fn process(&mut self, input: &Buf, output: &mut Buf, frames: usize) {
+        self.process_at(0, input, output, frames);
+    }
+
+    fn process_at(&mut self, position: u64, _input: &Buf, out: &mut Buf, frames: usize) {
+        out.l[..frames].fill(0.0);
+        out.r[..frames].fill(0.0);
+        if self.expected != Some(position) {
+            self.jump(position);
+        }
+        self.expected = Some(position + frames as u64);
+        while let Ok(msg) = self.live.pop() {
+            self.instrument.event(msg);
+        }
+
+        let end = position + frames as u64;
+        let mut i = self.events.partition_point(|e| e.frame < position);
+        let mut done = 0usize;
+        while let Some(e) = self.events.get(i).filter(|e| e.frame < end) {
+            let at = (e.frame - position) as usize;
+            if at > done {
+                self.instrument
+                    .render(&mut out.l[done..at], &mut out.r[done..at]);
+                done = at;
+            }
+            self.instrument.event(e.msg);
+            i += 1;
+        }
+        if done < frames {
+            self.instrument
+                .render(&mut out.l[done..frames], &mut out.r[done..frames]);
+        }
+    }
+}

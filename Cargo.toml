@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mm-core", "crates/mm-playback", "crates/mm-testing", "crates/mm-dsp", "crates/mm-graph", "crates/mm-media", "crates/mm-engine", "crates/mm-rpc"]
+members = ["crates/mm-midi", "crates/mm-synth", "crates/mm-core", "crates/mm-playback", "crates/mm-testing", "crates/mm-dsp", "crates/mm-graph", "crates/mm-media", "crates/mm-engine", "crates/mm-rpc"]
 
 [workspace.package]
 version = "0.0.1"
