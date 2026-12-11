@@ -32,6 +32,19 @@ Sound plays while the returned `LivePlayer` is alive. Call
 `player.graph.collect()` now and then to free replaced graphs; `publish` also
 does this.
 
+## Looping
+
+`Transport::set_loop(start, end)` loops the frames `start..end` (the end is
+excluded) while playing, and `clear_loop()` turns it off. The wrap is sample
+accurate and gapless: the audio thread ends each render at the loop end and
+continues at `start` inside the same callback, so the result is the same for
+every callback size, including loops shorter than one block. Nodes receive the
+wrapped timeline position through `process_at`, so clip players loop with no
+extra work. Changing the loop while playing takes effect at the next callback and
+never allocates or waits. A playhead already past the loop end plays on without
+wrapping. Stateful nodes such as oscillators or filters are not reset at the
+wrap; only position-driven nodes (clip players) loop seamlessly by themselves.
+
 ## Recording
 
 `open_input` opens an input device and returns a `Recorder` you control from

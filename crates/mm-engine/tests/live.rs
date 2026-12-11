@@ -190,3 +190,147 @@ fn full_retire_queue_defers_the_swap_rather_than_freeing_on_the_audio_thread() {
     p.process(&mut buf);
     assert_eq!(buf[0], 0.5);
 }
+
+/// Writes the timeline position of each frame, so output shows exactly where
+/// the transport read from.
+struct PositionRamp;
+impl Node for PositionRamp {
+    fn process(&mut self, _: &Buf, _: &mut Buf, _: usize) {}
+    fn process_at(&mut self, position: u64, _: &Buf, out: &mut Buf, n: usize) {
+        for i in 0..n {
+            out.l[i] = (position + i as u64) as f32;
+            out.r[i] = -((position + i as u64) as f32);
+        }
+    }
+}
+
+fn ramp_graph(max_block: usize) -> Compiled {
+    let mut g = GraphBuilder::new();
+    let s = g.add(PositionRamp);
+    let m = g.add(Bus);
+    g.connect(s, m);
+    g.compile(m, max_block).unwrap()
+}
+
+/// Render `total` frames from `start` in callbacks of `block` frames.
+fn render(
+    block: usize,
+    max_block: usize,
+    total: usize,
+    setup_t: impl Fn(&live::Transport),
+) -> Vec<f32> {
+    let (mut p, mut h, t) = setup(2);
+    h.publish(ramp_graph(max_block));
+    setup_t(&t);
+    t.play();
+    let mut out = Vec::new();
+    let mut buf = vec![0.0f32; block * 2];
+    while out.len() < total * 2 {
+        p.process(&mut buf);
+        out.extend_from_slice(&buf);
+    }
+    out.truncate(total * 2);
+    out
+}
+
+#[test]
+fn loop_wraps_on_the_exact_frame_for_any_block_size() {
+    let (start, end, total) = (100u64, 300u64, 1_000usize);
+    let expected: Vec<f32> = {
+        let mut pos = 0u64;
+        (0..total)
+            .flat_map(|_| {
+                let v = pos as f32;
+                pos += 1;
+                if pos == end {
+                    pos = start;
+                }
+                [v, -v]
+            })
+            .collect()
+    };
+    for block in [1, 3, 7, 64, 199, 200, 201, 512, 1000] {
+        for max_block in [64, 512] {
+            let got = render(block, max_block, total, |t| {
+                t.seek(0);
+                assert!(t.set_loop(start, end));
+            });
+            assert_eq!(got, expected, "block {block}, max_block {max_block}");
+        }
+    }
+}
+
+#[test]
+fn loop_shorter_than_a_block_wraps_repeatedly() {
+    let got = render(64, 16, 30, |t| {
+        t.set_loop(2, 5);
+    });
+    let want: Vec<f32> = [
+        0, 1, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2, 3, 4, 2,
+    ]
+    .into_iter()
+    .flat_map(|v| [v as f32, -(v as f32)])
+    .collect();
+    assert_eq!(got, want);
+}
+
+#[test]
+fn position_stays_inside_the_loop_and_a_late_playhead_plays_on() {
+    let (mut p, mut h, t) = setup(2);
+    h.publish(ramp_graph(64));
+    t.set_loop(10, 20);
+    t.play();
+    let mut buf = vec![0.0f32; 7 * 2];
+    for _ in 0..100 {
+        p.process(&mut buf);
+        assert!((10..20).contains(&t.position()) || t.position() < 10);
+    }
+    // Seeking past the loop end: no wrapping from there.
+    t.seek(500);
+    p.process(&mut buf);
+    assert_eq!(t.position(), 507);
+    assert_eq!(buf[0], 500.0);
+
+    // Clearing the loop lets the playhead run on.
+    t.seek(10);
+    t.clear_loop();
+    assert_eq!(t.loop_range(), None);
+    for _ in 0..10 {
+        p.process(&mut buf);
+    }
+    assert_eq!(t.position(), 80);
+}
+
+#[test]
+fn empty_loop_range_is_rejected() {
+    let t = live::Transport::new();
+    assert!(!t.set_loop(5, 5));
+    assert!(!t.set_loop(9, 5));
+    assert_eq!(t.loop_range(), None);
+    assert!(t.set_loop(5, 9));
+    assert_eq!(t.loop_range(), Some(live::LoopRange { start: 5, end: 9 }));
+}
+
+#[test]
+fn looping_never_allocates_even_when_the_loop_changes() {
+    let (mut p, mut h, t) = setup(2);
+    h.publish(ramp_graph(64));
+    t.play();
+    let mut buf = vec![0.0f32; 512 * 2];
+    p.process(&mut buf); // warm up
+    let before = allocs();
+    for i in 0..2000u64 {
+        if i % 50 == 0 {
+            t.set_loop(i % 7, 100 + i % 300);
+        }
+        if i % 333 == 0 {
+            t.clear_loop();
+        }
+        p.process(&mut buf);
+    }
+    assert_eq!(
+        allocs() - before,
+        0,
+        "looping allocated on the audio thread"
+    );
+}
