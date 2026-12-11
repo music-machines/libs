@@ -53,6 +53,12 @@ Run `just check` before opening a pull request. It covers:
 | `just wasm` | Builds the browser-safe crates for WebAssembly |
 | `just ts` | Installs, type checks and tests the TypeScript packages |
 
+CI also runs `just deny`, which uses [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
+with [`deny.toml`](deny.toml) to check dependency licenses, security advisories,
+yanked crates and registry sources. It needs network access. The Nix shell
+provides it; otherwise run `cargo install cargo-deny --locked`. Before adding a
+dependency, run it; a new license must be added to `deny.toml` with a reason.
+
 The media tests that export files need `ffmpeg` with the `libmp3lame` and
 `libvorbis` encoders.
 
