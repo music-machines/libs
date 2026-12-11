@@ -27,8 +27,8 @@ or npm. Current limits:
 | Task | Crate | Contents |
 |---|---|---|
 | Shared types | [`mm-core`](crates/mm-core) | `AudioClip`, the `SampleSource` trait, waveform peaks |
-| Process audio | [`mm-dsp`](crates/mm-dsp) | Oscillator, biquad filter, compressor |
-| | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph |
+| Process audio | [`mm-dsp`](crates/mm-dsp/README.md) | Oscillator, biquad filter, compressor, delay, reverb, pan |
+| | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph, with gain, pan and meter nodes |
 | | [`mm-playback`](crates/mm-playback) | Graph node that plays clips on a timeline |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
 | Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback |

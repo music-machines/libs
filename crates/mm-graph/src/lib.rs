@@ -226,6 +226,57 @@ impl Node for Bus {
     }
 }
 
+/// Sets a pan position from another thread, with no locks. Cloning gives
+/// another handle to the same position.
+#[derive(Clone)]
+pub struct PanHandle(Arc<AtomicU32>);
+
+impl PanHandle {
+    /// Start at `pan`: -1.0 is hard left, 0.0 centre, 1.0 hard right.
+    pub fn new(pan: f32) -> Self {
+        Self(Arc::new(AtomicU32::new(pan.to_bits())))
+    }
+
+    /// Move to `pan`. The node ramps there, so this is safe to call at any
+    /// rate. Real-time safe.
+    pub fn set(&self, pan: f32) {
+        self.0.store(pan.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The position last set.
+    pub fn get(&self) -> f32 {
+        f32::from_bits(self.0.load(Ordering::Relaxed))
+    }
+}
+
+/// How long [`Pan`] takes to move to a new position, in milliseconds.
+pub const PAN_RAMP_MS: f32 = 10.0;
+
+/// Stereo balance: turns the far side down and never boosts anything. See
+/// [`mm_dsp::balance_gains`] for the law. The position is read from a
+/// [`PanHandle`] once per block and the gains ramp to it over
+/// [`PAN_RAMP_MS`], carrying on across blocks, so moving it never clicks.
+pub struct Pan {
+    handle: PanHandle,
+    panner: mm_dsp::Panner,
+}
+
+impl Pan {
+    pub fn new(handle: PanHandle, sample_rate: f32) -> Self {
+        let panner = mm_dsp::Panner::new(handle.get(), sample_rate, PAN_RAMP_MS);
+        Self { handle, panner }
+    }
+}
+
+impl Node for Pan {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        self.panner.set_pan(self.handle.get());
+        for i in 0..frames {
+            (out.l[i], out.r[i]) = self.panner.tick(input.l[i], input.r[i]);
+        }
+    }
+}
+
 /// Reads the loudest sample seen since the last `take`. Shared between the
 /// audio thread (which writes) and the UI (which reads), with no locks.
 #[derive(Clone, Default)]
