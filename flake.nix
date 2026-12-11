@@ -29,7 +29,7 @@
       in {
         devShells.default = pkgs.mkShell ({
           nativeBuildInputs = with pkgs; [
-            rust cargo-nextest pkg-config just
+            rust cargo-nextest cargo-deny pkg-config just
             nodejs pnpm ffmpeg
           ];
           buildInputs = audioLibs;

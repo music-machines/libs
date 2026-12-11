@@ -20,6 +20,10 @@ fmt:
 fmt-check:
     cargo fmt --all -- --check
 
+# Licence, advisory, ban and source checks (needs network for the advisory database)
+deny:
+    cargo deny check
+
 # Crates that must keep building for the browser
 wasm:
     cargo build -p mm-core -p mm-dsp -p mm-graph -p mm-playback --target wasm32-unknown-unknown
