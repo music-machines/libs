@@ -1,5 +1,6 @@
 //! Standard MIDI File reading and writing.
 
+use std::collections::BTreeMap;
 use std::fmt;
 
 use crate::clip::MidiClip;
@@ -113,7 +114,7 @@ impl Smf {
             if kind != b"MTrk" {
                 continue;
             }
-            parse_track(body, &mut all, &mut tempos, &mut end_tick)?;
+            parse_track(body, &mut all, &mut tempos, &mut end_tick, &mut None)?;
             if all.len() > MAX_EVENTS {
                 return Err(SmfError::TooLarge);
             }
@@ -126,6 +127,44 @@ impl Smf {
         let tempo = TempoMap::from_changes(division as u32, &tempos)
             .map_err(|_| SmfError::BadData("zero tempo"))?;
         Ok(Smf { clip, tempo })
+    }
+
+    /// What a file calls its channels: the name of each track that plays notes
+    /// on just one. (A track playing several is usually the whole song, and its
+    /// name the title.) The first such track names its channel.
+    pub fn channel_names(data: &[u8]) -> Result<BTreeMap<u8, String>, SmfError> {
+        let mut names = BTreeMap::new();
+        let mut r = Reader { data, pos: 0 };
+        if r.take(4).map_err(|_| SmfError::NotMidi)? != b"MThd" {
+            return Err(SmfError::NotMidi);
+        }
+        let header_len = r.u32()? as usize;
+        r.take(header_len)?;
+        let mut events = Vec::new();
+        while !r.done() {
+            let Ok(kind) = r.take(4) else { break };
+            let len = r.u32()? as usize;
+            let body = r.take(len)?;
+            if kind != b"MTrk" {
+                continue;
+            }
+            events.clear();
+            let mut name = None;
+            parse_track(body, &mut events, &mut Vec::new(), &mut 0, &mut name)?;
+            let mut channels = events.iter().filter_map(|(_, msg)| match msg {
+                MidiMessage::NoteOn { channel, .. } => Some(*channel),
+                _ => None,
+            });
+            let Some(channel) = channels.next() else {
+                continue;
+            };
+            if channels.all(|c| c == channel) {
+                if let Some(name) = name.and_then(text) {
+                    names.entry(channel).or_insert(name);
+                }
+            }
+        }
+        Ok(names)
     }
 
     /// Write a single-track (format 0) file.
@@ -205,11 +244,23 @@ fn write_vlq(out: &mut Vec<u8>, mut v: u32) {
     }
 }
 
-fn parse_track(
-    body: &[u8],
+/// Text from a meta event: UTF-8, or else the Latin-1 that older files use.
+fn text(bytes: &[u8]) -> Option<String> {
+    let s = match std::str::from_utf8(bytes) {
+        Ok(s) => s.to_string(),
+        Err(_) => bytes.iter().map(|&b| char::from(b)).collect(),
+    };
+    let s: String = s.chars().filter(|c| !c.is_control()).collect();
+    let s = s.trim();
+    (!s.is_empty()).then(|| s.chars().take(100).collect())
+}
+
+fn parse_track<'a>(
+    body: &'a [u8],
     out: &mut Vec<(u64, MidiMessage)>,
     tempos: &mut Vec<(u64, u32)>,
     end_tick: &mut u64,
+    name: &mut Option<&'a [u8]>,
 ) -> Result<(), SmfError> {
     let mut r = Reader { data: body, pos: 0 };
     let mut tick = 0u64;
@@ -232,6 +283,7 @@ fn parse_track(
                         *end_tick = (*end_tick).max(tick);
                         return Ok(());
                     }
+                    0x03 if name.is_none() => *name = Some(data),
                     0x51 if len == 3 => {
                         let mpq = u32::from_be_bytes([0, data[0], data[1], data[2]]);
                         if mpq == 0 {
