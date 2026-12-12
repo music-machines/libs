@@ -30,13 +30,15 @@ or npm. Current limits:
 | Process audio | [`mm-dsp`](crates/mm-dsp/README.md) | Oscillator, biquad filter, compressor, delay, reverb, pan |
 | | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph, with gain, pan and meter nodes |
 | | [`mm-playback`](crates/mm-playback) | Graph node that plays clips on a timeline |
+| Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
+| | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth and sampler |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
 | Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback |
 | Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
 | Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
 
-`mm-core`, `mm-dsp`, `mm-graph` and `mm-playback` also build for
-`wasm32-unknown-unknown`.
+`mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi` and `mm-synth` also
+build for `wasm32-unknown-unknown`.
 
 How the crates depend on each other, leaving out development dependencies:
 
@@ -46,6 +48,8 @@ How the crates depend on each other, leaving out development dependencies:
 | `mm-media` | `mm-core` |
 | `mm-engine` | `mm-dsp`, `mm-graph` |
 | `mm-graph` | `mm-dsp` |
+| `mm-midi` | `mm-core`, `mm-graph` |
+| `mm-synth` | `mm-core`, `mm-dsp`, `mm-midi` |
 | `mm-core`, `mm-dsp`, `mm-rpc`, `mm-testing` | no other crate here |
 
 ### TypeScript packages

@@ -620,6 +620,7 @@ dependencies = [
 name = "mm-synth"
 version = "0.0.1"
 dependencies = [
+ "anyhow",
  "hound",
  "mm-core",
  "mm-dsp",

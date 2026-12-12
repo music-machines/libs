@@ -21,23 +21,43 @@ fn sine_patch() -> SynthParams {
 #[test]
 fn a_note_sounds_at_its_pitch() {
     for key in [45u8, 60, 69, 81] {
-        let out = render(Synth::new(sine_patch(), SR), vec![on(0, key, 100)], 24_000, 256);
+        let out = render(
+            Synth::new(sine_patch(), SR),
+            vec![on(0, key, 100)],
+            24_000,
+            256,
+        );
         let f = zero_cross_hz(&out.l, 2_000, 22_000);
-        assert!((f - hz(key)).abs() < hz(key) * 0.002, "key {key}: {f} vs {}", hz(key));
+        assert!(
+            (f - hz(key)).abs() < hz(key) * 0.002,
+            "key {key}: {f} vs {}",
+            hz(key)
+        );
         let at = tone(&out.l, 2_000, 22_000, hz(key));
         let off_pitch = tone(&out.l, 2_000, 22_000, hz(key) * 1.5);
-        assert!(at > 0.2 && at > 30.0 * off_pitch, "key {key}: {at} vs {off_pitch}");
+        assert!(
+            at > 0.2 && at > 30.0 * off_pitch,
+            "key {key}: {at} vs {off_pitch}"
+        );
     }
 }
 
 #[test]
 fn onset_lands_on_the_event_frame_and_silence_before_is_exact() {
     let start = 12_345u64;
-    let out = render(Synth::new(sine_patch(), SR), vec![on(start, 69, 100)], 30_000, 100);
+    let out = render(
+        Synth::new(sine_patch(), SR),
+        vec![on(start, 69, 100)],
+        30_000,
+        100,
+    );
     assert!(out.l[..start as usize].iter().all(|&s| s == 0.0));
     assert!(out.r[..start as usize].iter().all(|&s| s == 0.0));
     let onset = out.l.iter().position(|&s| s.abs() > 1e-3).unwrap();
-    assert!(onset as u64 >= start && onset as u64 <= start + 60, "onset {onset}");
+    assert!(
+        onset as u64 >= start && onset as u64 <= start + 60,
+        "onset {onset}"
+    );
 }
 
 #[test]
@@ -53,11 +73,19 @@ fn chord_contains_every_note_and_nothing_between() {
 #[test]
 fn release_fades_to_silence_and_frees_the_voice() {
     let mut s = Synth::new(sine_patch(), SR);
-    s.event(MidiMessage::NoteOn { channel: 0, key: 69, velocity: 100 });
+    s.event(MidiMessage::NoteOn {
+        channel: 0,
+        key: 69,
+        velocity: 100,
+    });
     assert_eq!(s.active_voices(), 1);
     let (mut l, mut r) = (vec![0.0; 4_800], vec![0.0; 4_800]);
     s.render(&mut l, &mut r);
-    s.event(MidiMessage::NoteOff { channel: 0, key: 69, velocity: 0 });
+    s.event(MidiMessage::NoteOff {
+        channel: 0,
+        key: 69,
+        velocity: 0,
+    });
     for _ in 0..10 {
         l.fill(0.0);
         s.render(&mut l, &mut r);
@@ -68,10 +96,18 @@ fn release_fades_to_silence_and_frees_the_voice() {
 
 #[test]
 fn sustain_pedal_holds_released_notes() {
-    let events = vec![cc(0, 64, 127), on(0, 69, 100), off(4_800, 69), cc(24_000, 64, 0)];
+    let events = vec![
+        cc(0, 64, 127),
+        on(0, 69, 100),
+        off(4_800, 69),
+        cc(24_000, 64, 0),
+    ];
     let out = render(Synth::new(sine_patch(), SR), events, 36_000, 256);
     assert!(rms(&out.l[10_000..22_000]) > 0.1, "held by the pedal");
-    assert!(rms(&out.l[30_000..36_000]) < 1e-4, "released with the pedal");
+    assert!(
+        rms(&out.l[30_000..36_000]) < 1e-4,
+        "released with the pedal"
+    );
 }
 
 #[test]
@@ -85,15 +121,40 @@ fn pitch_bend_moves_the_pitch() {
 
 #[test]
 fn velocity_scales_level_and_controllers_set_volume_and_pan() {
-    let quiet = render(Synth::new(sine_patch(), SR), vec![on(0, 69, 32)], 12_000, 256);
-    let loud = render(Synth::new(sine_patch(), SR), vec![on(0, 69, 127)], 12_000, 256);
+    let quiet = render(
+        Synth::new(sine_patch(), SR),
+        vec![on(0, 69, 32)],
+        12_000,
+        256,
+    );
+    let loud = render(
+        Synth::new(sine_patch(), SR),
+        vec![on(0, 69, 127)],
+        12_000,
+        256,
+    );
     let ratio = rms(&loud.l[2_000..]) / rms(&quiet.l[2_000..]);
     assert!((ratio - 127.0 / 32.0).abs() < 0.05, "{ratio}");
 
-    let panned = render(Synth::new(sine_patch(), SR), vec![cc(0, 10, 0), on(0, 69, 100)], 12_000, 256);
+    let panned = render(
+        Synth::new(sine_patch(), SR),
+        vec![cc(0, 10, 0), on(0, 69, 100)],
+        12_000,
+        256,
+    );
     assert!(rms(&panned.l[2_000..]) > 20.0 * rms(&panned.r[2_000..]));
-    let soft = render(Synth::new(sine_patch(), SR), vec![cc(0, 7, 64), on(0, 69, 100)], 12_000, 256);
-    let full = render(Synth::new(sine_patch(), SR), vec![on(0, 69, 100)], 12_000, 256);
+    let soft = render(
+        Synth::new(sine_patch(), SR),
+        vec![cc(0, 7, 64), on(0, 69, 100)],
+        12_000,
+        256,
+    );
+    let full = render(
+        Synth::new(sine_patch(), SR),
+        vec![on(0, 69, 100)],
+        12_000,
+        256,
+    );
     assert!((rms(&soft.l[2_000..]) / rms(&full.l[2_000..]) - 64.0 / 127.0).abs() < 0.02);
 }
 
@@ -108,8 +169,18 @@ fn the_filter_shapes_the_sound() {
         amp: AdsrParams::new(0.001, 0.0, 1.0, 0.1),
         ..SynthParams::default()
     };
-    let bright = render(Synth::new(patch(12_000.0), SR), vec![on(0, 57, 100)], 24_000, 256);
-    let dark = render(Synth::new(patch(300.0), SR), vec![on(0, 57, 100)], 24_000, 256);
+    let bright = render(
+        Synth::new(patch(12_000.0), SR),
+        vec![on(0, 57, 100)],
+        24_000,
+        256,
+    );
+    let dark = render(
+        Synth::new(patch(300.0), SR),
+        vec![on(0, 57, 100)],
+        24_000,
+        256,
+    );
     // The 10th harmonic of 220 Hz.
     let h = 2_200.0;
     assert!(tone(&bright.l, 4_000, 22_000, h) > 20.0 * tone(&dark.l, 4_000, 22_000, h));
@@ -126,7 +197,11 @@ fn voices_are_stolen_when_all_are_busy() {
     let mut s = Synth::new(p, SR);
     let keys = [60u8, 62, 64, 65, 67, 69];
     for (i, &k) in keys.iter().enumerate() {
-        s.event(MidiMessage::NoteOn { channel: 0, key: k, velocity: 100 });
+        s.event(MidiMessage::NoteOn {
+            channel: 0,
+            key: k,
+            velocity: 100,
+        });
         assert_eq!(s.active_voices(), (i + 1).min(4));
     }
     let (mut l, mut r) = (vec![0.0; 24_000], vec![0.0; 24_000]);
@@ -146,7 +221,12 @@ fn a_releasing_voice_is_stolen_before_a_held_one() {
         amp: AdsrParams::new(0.0005, 0.0, 1.0, 2.0),
         ..sine_patch()
     };
-    let events = vec![on(0, 60, 100), on(100, 64, 100), off(2_000, 60), on(4_000, 72, 100)];
+    let events = vec![
+        on(0, 60, 100),
+        on(100, 64, 100),
+        off(2_000, 60),
+        on(4_000, 72, 100),
+    ];
     let out = render(Synth::new(p, SR), events, 24_000, 256);
     // Key 64 was still held, so it survives; 60 was releasing, so it was taken.
     assert!(tone(&out.l, 8_000, 22_000, hz(64)) > 0.1);
@@ -168,11 +248,24 @@ fn output_is_identical_for_any_block_size() {
         cc(21_000, 64, 127),
         off(22_000, 67),
     ];
-    let reference = render(Synth::new(SynthParams::default(), SR), events.clone(), 40_000, 1_024);
+    let reference = render(
+        Synth::new(SynthParams::default(), SR),
+        events.clone(),
+        40_000,
+        1_024,
+    );
     assert!(rms(&reference.l) > 0.01);
     for block in [1, 13, 32, 33, 100, 500] {
-        let got = render(Synth::new(SynthParams::default(), SR), events.clone(), 40_000, block);
-        assert!(got.l == reference.l && got.r == reference.r, "block size {block}");
+        let got = render(
+            Synth::new(SynthParams::default(), SR),
+            events.clone(),
+            40_000,
+            block,
+        );
+        assert!(
+            got.l == reference.l && got.r == reference.r,
+            "block size {block}"
+        );
     }
 }
 

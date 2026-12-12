@@ -9,21 +9,33 @@ pub const SR: u32 = 48_000;
 pub fn on(frame: u64, key: u8, velocity: u8) -> FrameEvent {
     FrameEvent {
         frame,
-        msg: MidiMessage::NoteOn { channel: 0, key, velocity },
+        msg: MidiMessage::NoteOn {
+            channel: 0,
+            key,
+            velocity,
+        },
     }
 }
 
 pub fn off(frame: u64, key: u8) -> FrameEvent {
     FrameEvent {
         frame,
-        msg: MidiMessage::NoteOff { channel: 0, key, velocity: 0 },
+        msg: MidiMessage::NoteOff {
+            channel: 0,
+            key,
+            velocity: 0,
+        },
     }
 }
 
 pub fn cc(frame: u64, controller: u8, value: u8) -> FrameEvent {
     FrameEvent {
         frame,
-        msg: MidiMessage::ControlChange { channel: 0, controller, value },
+        msg: MidiMessage::ControlChange {
+            channel: 0,
+            controller,
+            value,
+        },
     }
 }
 
@@ -34,7 +46,12 @@ pub fn bend(frame: u64, value: i16) -> FrameEvent {
     }
 }
 
-pub fn render(instrument: impl Instrument + 'static, events: Vec<FrameEvent>, frames: usize, block: usize) -> AudioClip {
+pub fn render(
+    instrument: impl Instrument + 'static,
+    events: Vec<FrameEvent>,
+    frames: usize,
+    block: usize,
+) -> AudioClip {
     let mut g = GraphBuilder::new();
     let n = g.add(MidiNode::new(instrument, events));
     let mut g = g.compile(n, 1024).unwrap();
