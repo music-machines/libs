@@ -88,7 +88,8 @@ let piano = SoundFontSynth::with_preset(&font, 48_000, &SoundFontParams::default
 
 ## Every instrument
 
-- Pitch bend (range set in the parameters), CC 7 volume, CC 10 pan, CC 64
+- Pitch bend (range set in the parameters), CC 1 mod wheel (vibrato, half a
+  semitone at most), CC 7 volume, CC 10 pan, CC 64
   sustain pedal, CC 120 all sound off, CC 123 all notes off. Velocity scales the
   level linearly.
 - Voice stealing: the same key on the same channel reuses its voice; otherwise

@@ -4,7 +4,7 @@ use mm_core::AudioClip;
 use mm_midi::{Instrument, MidiMessage};
 
 use crate::env::{AdsrParams, EnvCoefs, Envelope};
-use crate::voices::{choose_voice, pan_gains, ChannelState, HasMeta, VoiceMeta};
+use crate::voices::{choose_voice, pan_gains, ChannelState, HasMeta, VoiceMeta, VIBRATO_HZ};
 
 /// Frames between pitch updates.
 const CONTROL_PERIOD: usize = 32;
@@ -119,6 +119,8 @@ pub struct Sampler {
     env_c: EnvCoefs,
     voices: Vec<Voice>,
     channels: ChannelState,
+    /// Phase of the vibrato, 0 to 1.
+    lfo: f32,
     until_control: usize,
     counter: u64,
 }
@@ -145,6 +147,7 @@ impl Sampler {
             sample_rate: sample_rate as f64,
             voices,
             channels: ChannelState::default(),
+            lfo: 0.0,
             until_control: 0,
             counter: 0,
         }
@@ -154,9 +157,9 @@ impl Sampler {
         self.voices.iter().filter(|v| v.meta.active).count()
     }
 
-    fn update_voice(ch: &ChannelState, p: &SamplerParams, zone: &Zone, v: &mut Voice) {
+    fn update_voice(ch: &ChannelState, lfo: f32, p: &SamplerParams, zone: &Zone, v: &mut Voice) {
         let c = (v.meta.channel & 15) as usize;
-        v.step = v.base_step * (ch.bend[c] as f64 / 12.0).exp2();
+        v.step = v.base_step * (ch.pitch(v.meta.channel, lfo) as f64 / 12.0).exp2();
         let (pl, pr) = pan_gains((zone.pan + ch.pan[c]).clamp(-1.0, 1.0));
         let g = v.velocity * p.gain * zone.gain * ch.volume[c] * std::f32::consts::SQRT_2;
         v.gain_l = g * pl;
@@ -190,7 +193,7 @@ impl Sampler {
         v.base_step = (semis / 12.0).exp2() * z.sample.sample_rate as f64 / self.sample_rate;
         v.env.note_on();
         v.velocity = velocity as f32 / 127.0;
-        Self::update_voice(&self.channels, &self.p, z, v);
+        Self::update_voice(&self.channels, self.lfo, &self.p, z, v);
     }
 
     fn release(v: &mut Voice) {
@@ -265,8 +268,11 @@ impl Instrument for Sampler {
         let mut done = 0;
         while done < frames {
             if self.until_control == 0 {
+                self.lfo = (self.lfo
+                    + CONTROL_PERIOD as f32 * VIBRATO_HZ / self.sample_rate as f32)
+                    .fract();
                 for v in self.voices.iter_mut().filter(|v| v.meta.active) {
-                    Self::update_voice(&self.channels, &self.p, &self.zones[v.zone], v);
+                    Self::update_voice(&self.channels, self.lfo, &self.p, &self.zones[v.zone], v);
                 }
                 self.until_control = CONTROL_PERIOD;
             }

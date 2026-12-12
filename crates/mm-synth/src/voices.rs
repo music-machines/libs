@@ -72,6 +72,11 @@ pub fn choose_voice<V: HasMeta>(voices: &[V], channel: u8, key: u8) -> usize {
     best.map_or(0, |b| b.3)
 }
 
+/// Vibrato of the built-in instruments at full mod wheel, either way.
+pub const VIBRATO_SEMITONES: f32 = 0.5;
+/// Vibrato cycles per second.
+pub const VIBRATO_HZ: f32 = 5.5;
+
 /// Controller state per MIDI channel.
 #[derive(Clone, Debug)]
 pub struct ChannelState {
@@ -82,6 +87,8 @@ pub struct ChannelState {
     /// Pitch bend in semitones.
     pub bend: [f32; 16],
     pub sustain: [bool; 16],
+    /// Vibrato depth from the mod wheel, 0 to 1.
+    pub modulation: [f32; 16],
 }
 
 impl Default for ChannelState {
@@ -91,16 +98,18 @@ impl Default for ChannelState {
             pan: [0.0; 16],
             bend: [0.0; 16],
             sustain: [false; 16],
+            modulation: [0.0; 16],
         }
     }
 }
 
 impl ChannelState {
-    /// Apply CC 7 (volume), 10 (pan) and 64 (sustain). Returns `Some(channel)`
+    /// Apply CC 1 (mod wheel), 7 (volume), 10 (pan) and 64 (sustain). Returns `Some(channel)`
     /// when the sustain pedal was lifted.
     pub fn control(&mut self, channel: u8, controller: u8, value: u8) -> Option<u8> {
         let ch = (channel & 15) as usize;
         match controller {
+            1 => self.modulation[ch] = value.min(127) as f32 / 127.0,
             7 => self.volume[ch] = value as f32 / 127.0,
             10 => self.pan[ch] = ((value as f32 - 64.0) / 63.0).clamp(-1.0, 1.0),
             64 => {
@@ -113,6 +122,17 @@ impl ChannelState {
             _ => {}
         }
         None
+    }
+
+    /// How far a channel's voices are from their keys, in semitones: the bend
+    /// plus the mod wheel's vibrato at `lfo`, a phase from 0 to 1.
+    pub fn pitch(&self, channel: u8, lfo: f32) -> f32 {
+        let c = (channel & 15) as usize;
+        // Untouched without the wheel, so the sine can't disturb a plain note.
+        if self.modulation[c] == 0.0 {
+            return self.bend[c];
+        }
+        self.bend[c] + self.modulation[c] * VIBRATO_SEMITONES * (lfo * std::f32::consts::TAU).sin()
     }
 
     pub fn set_bend(&mut self, channel: u8, value: i16, range_semitones: f32) {

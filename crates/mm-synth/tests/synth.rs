@@ -120,6 +120,31 @@ fn pitch_bend_moves_the_pitch() {
 }
 
 #[test]
+fn the_mod_wheel_wavers_the_pitch_and_leaves_it_alone_at_rest() {
+    let play = |wheel| {
+        let events = vec![cc(0, 1, wheel), on(0, 69, 100)];
+        render(Synth::new(sine_patch(), SR), events, 48_000, 256)
+    };
+    let (plain, wavering) = (play(0), play(127));
+    let untouched = render(
+        Synth::new(sine_patch(), SR),
+        vec![on(0, 69, 100)],
+        48_000,
+        256,
+    );
+    assert_eq!(plain.l, untouched.l);
+    // Pitch over short stretches swings either side of the note, up to half a semitone.
+    let pitches: Vec<f32> = (1..19)
+        .map(|i| zero_cross_hz(&wavering.l, i * 2_400, i * 2_400 + 2_400))
+        .collect();
+    let (lo, hi) = pitches
+        .iter()
+        .fold((f32::MAX, 0f32), |(lo, hi), &f| (lo.min(f), hi.max(f)));
+    assert!(lo < 434.0 && hi > 446.0, "{pitches:?}");
+    assert!(lo > 424.0 && hi < 456.0, "{pitches:?}");
+}
+
+#[test]
 fn velocity_scales_level_and_controllers_set_volume_and_pan() {
     let quiet = render(
         Synth::new(sine_patch(), SR),
