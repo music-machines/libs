@@ -31,7 +31,7 @@ or npm. Current limits:
 | | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph, with gain, pan and meter nodes |
 | | [`mm-playback`](crates/mm-playback) | Graph nodes that play clips and a tempo-aware metronome on a timeline |
 | Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
-| | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth and sampler |
+| | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth, sampler and SoundFont (SF2) playback |
 | | [`mm-midi-input`](crates/mm-midi-input/README.md) | MIDI device input with arrival times, and a mock source |
 | Plugins | [`mm-plugin`](crates/mm-plugin/README.md) | CLAP hosting in a separate process, so a crash or hang only bypasses the plugin |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |

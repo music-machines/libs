@@ -4,12 +4,13 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Polyphonic subtractive synth and sampler instruments for the mm-midi scheduler"
+description = "Synth, sampler and SoundFont instruments for the mm-midi scheduler"
 
 [dependencies]
 mm-core.workspace = true
 mm-dsp = { path = "../mm-dsp" }
 mm-midi = { path = "../mm-midi" }
+rustysynth = "1"
 
 [dev-dependencies]
 mm-graph.workspace = true

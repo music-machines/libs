@@ -6,7 +6,10 @@ use std::sync::Arc;
 use common::*;
 use mm_core::AudioClip;
 use mm_midi::{Instrument, MidiMessage};
-use mm_synth::{Sampler, SamplerParams, Synth, SynthParams, Waveform, Zone};
+use mm_synth::{
+    Sampler, SamplerParams, SoundFont, SoundFontParams, SoundFontSynth, Synth, SynthParams,
+    Waveform, Zone,
+};
 
 #[global_allocator]
 static A: mm_testing::CountingAllocator = mm_testing::CountingAllocator;
@@ -110,4 +113,28 @@ fn sampler_never_allocates() {
     );
     drive(&mut s);
     assert_eq!(mm_testing::count_allocations(|| drive(&mut s)), 0);
+}
+
+#[test]
+fn soundfont_does_not_allocate() {
+    let font = SoundFont::read(&mut mm_testing::sf2::tiny().as_slice()).unwrap();
+    let params = SoundFontParams {
+        polyphony: 16, // small enough that voices are stolen
+        ..SoundFontParams::default()
+    };
+    let mut synth = SoundFontSynth::new(&font, 48_000, &params).unwrap();
+    // Drums and both pitched presets, so every path runs.
+    let drive_all = |s: &mut SoundFontSynth| {
+        s.event(MidiMessage::ProgramChange {
+            channel: 1,
+            program: 1,
+        });
+        s.event(MidiMessage::NoteOn {
+            channel: 9,
+            key: 38,
+            velocity: 100,
+        });
+        drive(s);
+    };
+    assert_eq!(mm_testing::count_allocations(|| drive_all(&mut synth)), 0);
 }

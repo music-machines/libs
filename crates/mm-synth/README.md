@@ -68,7 +68,25 @@ one-shot flag. The first matching zone plays. Pitch changes use linear
 interpolation, and differences between the sample's rate and the output rate
 are compensated.
 
-## Both instruments
+## SoundFont
+
+`SoundFont::load` reads an `.sf2` file into memory once; cloning it shares the
+samples. `SoundFontSynth::new` is a General MIDI synth (16 channels, program
+changes, drums on channel 10) and `SoundFontSynth::with_preset` is one sound of
+it. Synthesis is [`rustysynth`](https://crates.io/crates/rustysynth), which
+allocates nothing while playing. SF3 (compressed) files are not supported. No
+SoundFont is included: the tests generate a tiny one (`mm_testing::sf2`).
+
+```rust,no_run
+use mm_synth::{SoundFont, SoundFontParams, SoundFontSynth};
+
+let font = SoundFont::load(std::path::Path::new("GeneralUser-GS.sf2"))?;
+let piano = SoundFontSynth::with_preset(&font, 48_000, &SoundFontParams::default(), 0, 0)?;
+# let _ = piano;
+# Ok::<(), mm_synth::SoundFontError>(())
+```
+
+## Every instrument
 
 - Pitch bend (range set in the parameters), CC 7 volume, CC 10 pan, CC 64
   sustain pedal, CC 120 all sound off, CC 123 all notes off. Velocity scales the

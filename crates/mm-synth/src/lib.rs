@@ -1,18 +1,22 @@
 //! Instruments for [`mm-midi`](../mm_midi/index.html): a polyphonic subtractive
-//! synthesizer and a sampler.
+//! synthesizer, a sampler and SoundFont (SF2) playback.
 //!
-//! Both implement [`mm_midi::Instrument`], so put one in a
+//! All implement [`mm_midi::Instrument`], so put one in a
 //! [`mm_midi::MidiNode`] to play it in a render graph. Voices are allocated
 //! when the instrument is built; playing never allocates, locks or blocks.
 //! Builds for `wasm32-unknown-unknown`.
 
 mod env;
 mod sampler;
+mod soundfont;
 mod synth;
 mod voices;
 
 pub use env::{AdsrParams, EnvCoefs, Envelope};
 pub use sampler::{Sampler, SamplerParams, Zone};
+pub use soundfont::{
+    Preset, SoundFont, SoundFontError, SoundFontParams, SoundFontSynth, DRUM_BANK, DRUM_CHANNEL,
+};
 pub use synth::{Synth, SynthParams, Waveform};
 
 // Compiles the README's Rust examples as part of `cargo test`.

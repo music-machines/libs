@@ -13,6 +13,8 @@
 //! the `#[global_allocator]` line every count is zero, so also assert once that
 //! an allocating closure counts above zero.
 
+pub mod sf2;
+
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
 
