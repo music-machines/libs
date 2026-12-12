@@ -593,6 +593,7 @@ name = "mm-playback"
 version = "0.0.1"
 dependencies = [
  "mm-core",
+ "mm-dsp",
  "mm-graph",
  "mm-testing",
 ]

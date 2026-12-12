@@ -31,6 +31,11 @@ pub struct Transport {
     loop_enabled: AtomicBool,
     loop_start: AtomicU64,
     loop_end: AtomicU64,
+    // Count-in: clicks played before the playhead starts to move.
+    count_in_left: AtomicU64,
+    count_in_total: AtomicU64,
+    count_in_beat: AtomicU64,
+    count_in_bar: AtomicU64,
 }
 
 /// A loop range in sample frames: `start` is included, `end` is not.
@@ -49,6 +54,10 @@ impl Transport {
             loop_enabled: AtomicBool::new(false),
             loop_start: AtomicU64::new(0),
             loop_end: AtomicU64::new(0),
+            count_in_left: AtomicU64::new(0),
+            count_in_total: AtomicU64::new(0),
+            count_in_beat: AtomicU64::new(0),
+            count_in_bar: AtomicU64::new(1),
         }
     }
 
@@ -88,6 +97,26 @@ impl Transport {
         std::sync::atomic::fence(Ordering::Acquire);
         (self.loop_seq.load(Ordering::Relaxed) == before).then_some(range)
     }
+    /// Click for `beats` beats before the playhead starts moving, the next
+    /// time (or while) the transport plays. Each beat lasts `frames_per_beat`
+    /// frames and every `beats_per_bar`th is accented. A recorder attached to
+    /// this transport waits until the count-in is over. Zero beats cancels.
+    pub fn count_in(&self, beats: u32, frames_per_beat: f64, beats_per_bar: u32) {
+        let total = (beats as f64 * frames_per_beat.max(0.0)).round() as u64;
+        self.count_in_left.store(0, Ordering::Release);
+        self.count_in_total.store(total, Ordering::Relaxed);
+        self.count_in_beat
+            .store(frames_per_beat.to_bits(), Ordering::Relaxed);
+        self.count_in_bar
+            .store(beats_per_bar.max(1) as u64, Ordering::Relaxed);
+        self.count_in_left.store(total, Ordering::Release);
+    }
+
+    /// Frames of count-in still to play.
+    pub fn count_in_remaining(&self) -> u64 {
+        self.count_in_left.load(Ordering::Acquire)
+    }
+
     pub fn play(&self) {
         self.playing.store(true, Ordering::Release);
     }
@@ -109,6 +138,25 @@ impl Transport {
 impl Default for Transport {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Fill `out` with the part of the count-in that has `left` frames to go.
+fn count_in_click(t: &Transport, out: &mut [f32], channels: usize, left: u64, sample_rate: u32) {
+    let total = t.count_in_total.load(Ordering::Relaxed);
+    let beat = f64::from_bits(t.count_in_beat.load(Ordering::Relaxed)).max(1.0);
+    let bar = t.count_in_bar.load(Ordering::Relaxed).max(1);
+    let elapsed = total.saturating_sub(left);
+    for (i, frame) in out.chunks_mut(channels).enumerate() {
+        let n = (elapsed + i as u64) as f64 + 1e-9;
+        let index = (n / beat).floor();
+        let s = mm_dsp::click_sample(
+            n - index * beat,
+            (index as u64).is_multiple_of(bar),
+            sample_rate as f32,
+        );
+        frame.fill(0.0);
+        frame.iter_mut().take(2).for_each(|x| *x = s);
     }
 }
 
@@ -227,6 +275,24 @@ impl GraphPlayer {
                 let first = self.transport.position();
                 let mut pos = first;
                 let mut done = 0;
+                let left = self.transport.count_in_remaining();
+                if left > 0 {
+                    done = (left.min(frames as u64)) as usize;
+                    count_in_click(
+                        &self.transport,
+                        &mut data[..done * ch],
+                        ch,
+                        left,
+                        self.sample_rate,
+                    );
+                    // A cancel made during this callback wins over the countdown.
+                    let _ = self.transport.count_in_left.compare_exchange(
+                        left,
+                        left - done as u64,
+                        Ordering::AcqRel,
+                        Ordering::Acquire,
+                    );
+                }
                 while done < frames {
                     let mut n = (frames - done).min(graph.max_block());
                     // Stop each render at the loop end so the wrap lands on the exact frame.
