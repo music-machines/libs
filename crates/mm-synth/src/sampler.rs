@@ -25,7 +25,8 @@ pub struct Zone {
     /// -1 (left) to 1 (right).
     pub pan: f32,
     /// Sustain loop in frames `(start, end)`: while the key is held (and during
-    /// the release) playback wraps from `end` back to `start`.
+    /// the release) playback wraps from `end` back to `start`. `end` may be the
+    /// sample length. Ignored for one-shot zones.
     pub loop_range: Option<(usize, usize)>,
     /// Play to the end whatever happens to the key (drums).
     pub one_shot: bool,
@@ -62,7 +63,8 @@ impl Zone {
     }
 
     fn matches(&self, key: u8, velocity: u8) -> bool {
-        (self.key_lo..=self.key_hi).contains(&key) && (self.vel_lo..=self.vel_hi).contains(&velocity)
+        (self.key_lo..=self.key_hi).contains(&key)
+            && (self.vel_lo..=self.vel_hi).contains(&velocity)
     }
 }
 
@@ -201,7 +203,11 @@ impl Sampler {
     fn note_off(&mut self, channel: u8, key: u8) {
         let pedal = self.channels.sustain[(channel & 15) as usize];
         for v in &mut self.voices {
-            if v.meta.active && v.meta.note_down && v.meta.channel == channel & 15 && v.meta.key == key {
+            if v.meta.active
+                && v.meta.note_down
+                && v.meta.channel == channel & 15
+                && v.meta.key == key
+            {
                 if self.zones[v.zone].one_shot {
                     v.meta.note_down = false;
                 } else if pedal {
@@ -218,16 +224,21 @@ impl Sampler {
 impl Instrument for Sampler {
     fn event(&mut self, msg: MidiMessage) {
         match msg {
-            MidiMessage::NoteOn { channel, key, velocity } if velocity > 0 => {
-                self.note_on(channel, key, velocity)
-            }
-            MidiMessage::NoteOn { channel, key, .. } | MidiMessage::NoteOff { channel, key, .. } => {
-                self.note_off(channel, key)
-            }
+            MidiMessage::NoteOn {
+                channel,
+                key,
+                velocity,
+            } if velocity > 0 => self.note_on(channel, key, velocity),
+            MidiMessage::NoteOn { channel, key, .. }
+            | MidiMessage::NoteOff { channel, key, .. } => self.note_off(channel, key),
             MidiMessage::PitchBend { channel, value } => {
                 self.channels.set_bend(channel, value, self.p.bend_range);
             }
-            MidiMessage::ControlChange { channel, controller, value } => match controller {
+            MidiMessage::ControlChange {
+                channel,
+                controller,
+                value,
+            } => match controller {
                 120 => {
                     for v in &mut self.voices {
                         v.env.kill();
@@ -263,27 +274,36 @@ impl Instrument for Sampler {
             for v in self.voices.iter_mut().filter(|v| v.meta.active) {
                 let z = &self.zones[v.zone];
                 let s = &*z.sample;
-                let len = s.l.len();
+                let len = s.l.len().min(s.r.len());
+                // A one-shot plays through once, so its loop points are ignored.
+                let looped = z
+                    .loop_range
+                    .filter(|&(ls, le)| !z.one_shot && le > ls && le <= len);
                 for i in done..done + n {
                     let a = v.env.tick(&self.env_c);
                     if v.env.is_idle() {
                         v.meta.active = false;
                         break;
                     }
-                    if let Some((ls, le)) = z.loop_range.filter(|&(ls, le)| le > ls && le <= len) {
-                        if v.pos >= le as f64 && (v.meta.note_down || !z.one_shot) {
-                            v.pos -= (le - ls) as f64;
+                    if let Some((ls, le)) = looped {
+                        if v.pos >= le as f64 {
+                            v.pos = ls as f64 + (v.pos - ls as f64) % (le - ls) as f64;
                         }
                     }
                     let p = v.pos as usize;
-                    if p + 1 >= len {
+                    // The sample after `p`, which at the loop end is the loop start.
+                    let q = match looped {
+                        Some((ls, le)) if p + 1 >= le => ls,
+                        _ => p + 1,
+                    };
+                    if p >= len || q >= len {
                         v.meta.active = false;
                         v.env.kill();
                         break;
                     }
                     let f = (v.pos - p as f64) as f32;
-                    let sl = s.l[p] + (s.l[p + 1] - s.l[p]) * f;
-                    let sr = s.r[p] + (s.r[p + 1] - s.r[p]) * f;
+                    let sl = s.l[p] + (s.l[q] - s.l[p]) * f;
+                    let sr = s.r[p] + (s.r[q] - s.r[p]) * f;
                     l[i] += sl * v.gain_l * a;
                     r[i] += sr * v.gain_r * a;
                     v.pos += v.step;

@@ -58,7 +58,7 @@ impl Default for SynthParams {
             filter_env: AdsrParams::new(0.005, 0.3, 0.3, 0.3),
             filter_env_octaves: 2.0,
             filter_key_tracking: 0.5,
-            gain: 0.25,
+            gain: 0.18,
             bend_range: 2.0,
         }
     }
@@ -109,7 +109,13 @@ impl Synth {
     pub fn new(params: SynthParams, sample_rate: u32) -> Self {
         let sr = sample_rate as f32;
         let n = params.voices.max(1);
-        let filter = Biquad::new(FilterKind::LowPass, params.filter_cutoff, params.filter_q, 0.0, sr);
+        let filter = Biquad::new(
+            FilterKind::LowPass,
+            params.filter_cutoff,
+            params.filter_q,
+            0.0,
+            sr,
+        );
         let voices = (0..n)
             .map(|_| Voice {
                 meta: VoiceMeta::idle(),
@@ -152,7 +158,13 @@ impl Synth {
         v.dt2 = (hz2 / sr).min(0.49);
         let key_oct = (v.meta.key as f32 - 60.0) / 12.0 * p.filter_key_tracking;
         let cutoff = p.filter_cutoff * (key_oct + p.filter_env_octaves * v.fenv.level()).exp2();
-        let f = Biquad::new(FilterKind::LowPass, cutoff.min(sr * 0.45), p.filter_q, 0.0, sr);
+        let f = Biquad::new(
+            FilterKind::LowPass,
+            cutoff.min(sr * 0.45),
+            p.filter_q,
+            0.0,
+            sr,
+        );
         v.filter.retune(&f);
         let (pl, pr) = pan_gains(ch.pan[c]);
         let g = v.velocity * p.gain * ch.volume[c];
@@ -200,7 +212,11 @@ impl Synth {
     fn note_off(&mut self, channel: u8, key: u8) {
         let pedal = self.channels.sustain[(channel & 15) as usize];
         for v in &mut self.voices {
-            if v.meta.active && v.meta.note_down && v.meta.channel == channel & 15 && v.meta.key == key {
+            if v.meta.active
+                && v.meta.note_down
+                && v.meta.channel == channel & 15
+                && v.meta.key == key
+            {
                 if pedal {
                     v.meta.note_down = false;
                     v.meta.pedal_held = true;
@@ -241,16 +257,21 @@ fn osc(wave: Waveform, phase: f32, dt: f32) -> f32 {
 impl Instrument for Synth {
     fn event(&mut self, msg: MidiMessage) {
         match msg {
-            MidiMessage::NoteOn { channel, key, velocity } if velocity > 0 => {
-                self.note_on(channel, key, velocity)
-            }
-            MidiMessage::NoteOn { channel, key, .. } | MidiMessage::NoteOff { channel, key, .. } => {
-                self.note_off(channel, key)
-            }
+            MidiMessage::NoteOn {
+                channel,
+                key,
+                velocity,
+            } if velocity > 0 => self.note_on(channel, key, velocity),
+            MidiMessage::NoteOn { channel, key, .. }
+            | MidiMessage::NoteOff { channel, key, .. } => self.note_off(channel, key),
             MidiMessage::PitchBend { channel, value } => {
                 self.channels.set_bend(channel, value, self.p.bend_range);
             }
-            MidiMessage::ControlChange { channel, controller, value } => match controller {
+            MidiMessage::ControlChange {
+                channel,
+                controller,
+                value,
+            } => match controller {
                 120 => {
                     for v in &mut self.voices {
                         v.amp.kill();
