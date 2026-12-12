@@ -54,7 +54,10 @@ pub fn separate(
     let n = clip.frames();
     let stems = info.stems.len();
     if n == 0 {
-        return Ok(vec![clip.clone(); stems].into_iter().map(empty_like).collect());
+        return Ok(vec![clip.clone(); stems]
+            .into_iter()
+            .map(empty_like)
+            .collect());
     }
 
     let norm = info.external_normalization.then(|| Normalization::of(clip));
@@ -171,7 +174,6 @@ impl Normalization {
     }
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -217,8 +219,12 @@ mod tests {
     fn clip(n: usize) -> AudioClip {
         AudioClip {
             sample_rate: 1000,
-            l: (0..n).map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0).collect(),
-            r: (0..n).map(|i| ((i * 53 % 97) as f32 - 48.0) / 48.0).collect(),
+            l: (0..n)
+                .map(|i| ((i * 37 % 101) as f32 - 50.0) / 50.0)
+                .collect(),
+            r: (0..n)
+                .map(|i| ((i * 53 % 97) as f32 - 48.0) / 48.0)
+                .collect(),
         }
     }
 
@@ -251,8 +257,14 @@ mod tests {
             assert_eq!(out.len(), 2);
             for i in 0..n {
                 for (s, g) in [0.25f32, 0.75].into_iter().enumerate() {
-                    assert!((out[s].l[i] - g * c.l[i]).abs() < 1e-5, "{seg} {n} {overlap} l[{i}]");
-                    assert!((out[s].r[i] - g * c.r[i]).abs() < 1e-5, "{seg} {n} {overlap} r[{i}]");
+                    assert!(
+                        (out[s].l[i] - g * c.l[i]).abs() < 1e-5,
+                        "{seg} {n} {overlap} l[{i}]"
+                    );
+                    assert!(
+                        (out[s].r[i] - g * c.r[i]).abs() < 1e-5,
+                        "{seg} {n} {overlap} r[{i}]"
+                    );
                 }
             }
         }
@@ -289,9 +301,13 @@ mod tests {
     fn progress_is_monotone_and_ends_at_one() {
         let mut m = Split::new(100, false);
         let mut seen = Vec::new();
-        separate(&mut m, &clip(1000), &Options::default(), &CancelToken::new(), &mut |p| {
-            seen.push(p)
-        })
+        separate(
+            &mut m,
+            &clip(1000),
+            &Options::default(),
+            &CancelToken::new(),
+            &mut |p| seen.push(p),
+        )
         .unwrap();
         assert!(seen.windows(2).all(|w| w[0] < w[1]));
         assert_eq!(*seen.last().unwrap(), 1.0);
@@ -303,12 +319,18 @@ mod tests {
         let token = CancelToken::new();
         let t2 = token.clone();
         let mut chunks = 0;
-        let err = separate(&mut m, &clip(1000), &Options::default(), &token, &mut |_| {
-            chunks += 1;
-            if chunks == 3 {
-                t2.cancel();
-            }
-        })
+        let err = separate(
+            &mut m,
+            &clip(1000),
+            &Options::default(),
+            &token,
+            &mut |_| {
+                chunks += 1;
+                if chunks == 3 {
+                    t2.cancel();
+                }
+            },
+        )
         .unwrap_err();
         assert!(err.downcast_ref::<Cancelled>().is_some());
         assert_eq!(m.calls, 3);
@@ -319,6 +341,13 @@ mod tests {
         let mut m = Split::new(100, false);
         let mut c = clip(300);
         c.sample_rate = 44100;
-        assert!(separate(&mut m, &c, &Options::default(), &CancelToken::new(), &mut |_| {}).is_err());
+        assert!(separate(
+            &mut m,
+            &c,
+            &Options::default(),
+            &CancelToken::new(),
+            &mut |_| {}
+        )
+        .is_err());
     }
 }

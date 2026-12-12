@@ -61,11 +61,7 @@ impl DemucsStft {
                 im[k * le + t] = frame[k].im;
             }
         }
-        Planes {
-            frames: le,
-            re,
-            im,
-        }
+        Planes { frames: le, re, im }
     }
 
     /// Inverse of [`spec`](Self::spec): back to `samples` of audio.

@@ -130,7 +130,9 @@ pub fn reflect_pad(x: &[f32], left: usize, right: usize) -> Vec<f32> {
         }
         x[j as usize]
     };
-    (-(left as isize)..(n + right) as isize).map(reflect).collect()
+    (-(left as isize)..(n + right) as isize)
+        .map(reflect)
+        .collect()
 }
 
 #[cfg(test)]
@@ -151,7 +153,11 @@ mod tests {
             let spec = s.forward(&x);
             assert_eq!(spec.len(), s.frames_for(1000));
             let y = s.inverse(&spec, x.len());
-            let err = x.iter().zip(&y).map(|(a, b)| (a - b).abs()).fold(0.0, f32::max);
+            let err = x
+                .iter()
+                .zip(&y)
+                .map(|(a, b)| (a - b).abs())
+                .fold(0.0, f32::max);
             assert!(err < 1e-4, "normalized={normalized} err={err}");
         }
     }
