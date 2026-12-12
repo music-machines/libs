@@ -1,0 +1,27 @@
+[package]
+name = "mm-separate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Music stem separation: chunked overlap-add around a pluggable model, with STFT helpers and an optional ONNX Runtime backend"
+
+[features]
+default = []
+# The ONNX Runtime backend (`OrtSeparator`). Downloads and links a native runtime,
+# so it is off by default and the crate still builds for wasm without it.
+ort = ["dep:ort"]
+
+[dependencies]
+anyhow.workspace = true
+mm-core.workspace = true
+rustfft = "6.4"
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = ["std", "download-binaries", "tls-rustls", "copy-dylibs"] }
+
+[dev-dependencies]
+hound.workspace = true
+mm-media = { path = "../mm-media" }
+
+[[example]]
+name = "separate"
+required-features = ["ort"]
