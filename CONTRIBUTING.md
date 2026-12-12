@@ -43,21 +43,20 @@ device; the Nix shell has extra PipeWire settings for that.
 
 ## Checks
 
-Run `just check` before opening a pull request. It covers:
+Run `just check` before opening a pull request; CI runs the same. It covers:
 
 | Task | What it does |
 |---|---|
 | `just fmt-check` | Rust formatting (`just fmt` fixes it) |
-| `just lint` | Clippy on all targets, with warnings as errors |
-| `just test` | Rust tests, including the Rust examples in crate READMEs |
+| `just lint` | Clippy (warnings are errors) and TypeScript type checks |
+| `just test` | Rust tests, including the Rust examples in crate READMEs, and TypeScript tests |
 | `just wasm` | Builds the browser-safe crates for WebAssembly |
-| `just ts` | Installs, type checks and tests the TypeScript packages |
+| `just deny` | Dependency licenses, security advisories, yanked crates and registry sources |
 
-CI also runs `just deny`, which uses [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
-with [`deny.toml`](deny.toml) to check dependency licenses, security advisories,
-yanked crates and registry sources. It needs network access. The Nix shell
-provides it; otherwise run `cargo install cargo-deny --locked`. Before adding a
-dependency, run it; a new license must be added to `deny.toml` with a reason.
+`just deny` uses [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
+with [`deny.toml`](deny.toml) and needs network access. The Nix shell provides
+it; otherwise run `cargo install cargo-deny --locked`. A new license must be
+added to `deny.toml` with a reason.
 
 The media tests that export files need `ffmpeg` with the `libmp3lame` and
 `libvorbis` encoders.
