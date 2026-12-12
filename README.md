@@ -32,13 +32,14 @@ or npm. Current limits:
 | | [`mm-playback`](crates/mm-playback) | Graph nodes that play clips and a tempo-aware metronome on a timeline |
 | Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
 | | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth and sampler |
+| | [`mm-midi-input`](crates/mm-midi-input/README.md) | MIDI device input with arrival times, and a mock source |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
-| Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback |
+| Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback, an always-running graph for live playing |
 | Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
 | Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
 
-`mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi` and `mm-synth` also
-build for `wasm32-unknown-unknown`.
+`mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi`, `mm-midi-input` and
+`mm-synth` also build for `wasm32-unknown-unknown`.
 
 How the crates depend on each other, leaving out development dependencies:
 
@@ -50,6 +51,7 @@ How the crates depend on each other, leaving out development dependencies:
 | `mm-graph` | `mm-dsp` |
 | `mm-midi` | `mm-core`, `mm-graph` |
 | `mm-synth` | `mm-core`, `mm-dsp`, `mm-midi` |
+| `mm-midi-input` | `mm-midi` |
 | `mm-core`, `mm-dsp`, `mm-rpc`, `mm-testing` | no other crate here |
 
 ### TypeScript packages
