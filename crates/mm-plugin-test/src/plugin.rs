@@ -120,6 +120,16 @@ unsafe extern "C" fn stop_processing(_: *const clap_plugin) {}
 unsafe extern "C" fn reset(_: *const clap_plugin) {}
 unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
 
+/// Abort on purpose, without leaving a core dump on the machine running tests.
+fn crash() -> ! {
+    #[cfg(target_os = "linux")]
+    // SAFETY: only changes whether this process may be dumped.
+    unsafe {
+        libc::prctl(libc::PR_SET_DUMPABLE, 0);
+    }
+    std::process::abort();
+}
+
 fn hang() -> ! {
     loop {
         std::thread::sleep(Duration::from_secs(1));
@@ -137,7 +147,7 @@ fn apply(s: &mut State, event: *const clap_event_header) {
                     PARAM_FAULT => {
                         s.fault = e.value;
                         if e.value == 1.0 {
-                            std::process::abort();
+                            crash();
                         }
                         if e.value == 2.0 {
                             hang();
@@ -472,7 +482,7 @@ unsafe extern "C" fn entry_init(path: *const c_char) -> bool {
     // SAFETY: a NUL-terminated path.
     let path = unsafe { CStr::from_ptr(path) }.to_string_lossy();
     if path.ends_with("crash-on-scan.clap") {
-        std::process::abort();
+        crash();
     }
     if path.ends_with("hang-on-scan.clap") {
         hang();
