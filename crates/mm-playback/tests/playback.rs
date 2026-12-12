@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use mm_core::AudioClip;
 use mm_graph::{Compiled, GraphBuilder};
-use mm_playback::{Clip, ClipPlayer};
+use mm_playback::{Clip, ClipPlayer, FadeCurve, FadeCurves};
 
 #[global_allocator]
 static ALLOCATOR: mm_testing::CountingAllocator = mm_testing::CountingAllocator;
@@ -79,6 +79,44 @@ fn fades_ramp_from_and_to_silence() {
     assert_eq!(out[50], 1.0);
     assert_eq!(out[90], 0.5);
     assert_eq!(out[99], 0.05);
+}
+
+#[test]
+fn curves_shape_both_fades() {
+    use FadeCurve::{EqualPower, Fast, Linear, SCurve, Slow};
+    for curve in [Linear, EqualPower, SCurve, Slow, Fast] {
+        assert_eq!(curve.gain(0.0), 0.0, "{curve:?}");
+        assert!((curve.gain(1.0) - 1.0).abs() < 1e-6, "{curve:?}");
+    }
+    assert_eq!((Slow.gain(0.5), Fast.gain(0.5)), (0.25, 0.75));
+
+    let src = Arc::new(AudioClip {
+        sample_rate: 48_000,
+        l: vec![1.0; 100],
+        r: vec![1.0; 100],
+    });
+    let mut c = clip(0, 100, 0, src);
+    (c.fade_in, c.fade_out) = (10, 20);
+    let mut g = GraphBuilder::new();
+    let curves = FadeCurves {
+        fade_in: Slow,
+        fade_out: Fast,
+    };
+    let p = g.add(ClipPlayer::with_curves(vec![(c, curves)]));
+    let out = render(&mut g.compile(p, 4096).unwrap(), 100, 100);
+    assert_eq!((out[5], out[50], out[90]), (0.25, 1.0, 0.75));
+}
+
+#[test]
+fn equal_power_crossfades_keep_the_power() {
+    for i in 0..=100 {
+        let x = i as f32 / 100.0;
+        let (a, b) = (
+            FadeCurve::EqualPower.gain(x),
+            FadeCurve::EqualPower.gain(1.0 - x),
+        );
+        assert!((a * a + b * b - 1.0).abs() < 1e-5, "at {x}");
+    }
 }
 
 #[test]
