@@ -305,7 +305,7 @@ pub struct LivePlayer {
 
 /// Errors after which a stream is given up for lost: an unplugged device can
 /// report something else than that it is gone, over and over.
-const LOST_AFTER: u64 = 100;
+pub(crate) const LOST_AFTER: u64 = 100;
 
 impl LivePlayer {
     /// Whether the device has gone. Open another one.

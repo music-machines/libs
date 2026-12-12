@@ -1,6 +1,7 @@
 //! Input devices: enumeration, selection and an input stream feeding a
 //! [`Recorder`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Result};
@@ -69,6 +70,15 @@ pub struct RecordingInput {
     pub info: DeviceInfo,
     pub recorder: Recorder,
     pub stats: Arc<InputStats>,
+    gone: Arc<AtomicBool>,
+}
+
+impl RecordingInput {
+    /// Whether the device has gone, or errors without end. Open another one.
+    pub fn lost(&self) -> bool {
+        self.gone.load(Ordering::Relaxed)
+            || self.stats.device_errors.load(Ordering::Relaxed) >= crate::LOST_AFTER
+    }
 }
 
 pub(crate) fn find_input_device(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device> {
@@ -123,14 +133,18 @@ pub fn open_input(opts: &InputOptions, cfg: RecorderConfig) -> Result<RecordingI
     let (recorder, mut processor) = Recorder::new(cfg, sample_rate, channels)?;
     let stats = recorder.stats();
     let err_stats = stats.clone();
+    let gone = Arc::new(AtomicBool::new(false));
+    let err_gone = gone.clone();
     let stream = device.build_input_stream(
         &stream_cfg,
         move |data: &[f32], _| processor.process(data),
         move |err| {
-            err_stats
-                .device_errors
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            eprintln!("audio input error: {err}");
+            if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                err_gone.store(true, Ordering::Relaxed);
+            }
+            if err_stats.device_errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                eprintln!("audio input error: {err}");
+            }
         },
         None,
     )?;
@@ -146,6 +160,7 @@ pub fn open_input(opts: &InputOptions, cfg: RecorderConfig) -> Result<RecordingI
         },
         recorder,
         stats,
+        gone,
     })
 }
 
