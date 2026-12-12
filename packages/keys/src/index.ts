@@ -32,6 +32,7 @@ export const SHARED = {
   delete: { label: "Delete", keys: ["Mod+K", "Delete", "Backspace"] },
   selectAll: { label: "Select all", keys: ["Mod+A"] },
   split: { label: "Split", keys: ["Mod+I"] },
+  join: { label: "Join", keys: ["Mod+J"] },
 
   playStop: { label: "Play or stop", keys: ["Space", "Shift+Space"] },
   pause: { label: "Pause", keys: ["P"] },
