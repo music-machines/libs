@@ -1,0 +1,18 @@
+[package]
+name = "mm-plugin-test"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false
+description = "A small CLAP plugin, with deliberate faults, for testing mm-plugin and its users"
+
+# The cdylib is the `.clap` file; the rlib lets other packages depend on this one
+# so that cargo builds it for their tests.
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+
+[target.'cfg(unix)'.dependencies]
+clap-sys = "0.6"

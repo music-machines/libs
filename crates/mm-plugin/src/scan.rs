@@ -1,0 +1,109 @@
+//! Finding `.clap` files and reading what is in them, one process per file so
+//! that a bad plugin cannot take the caller down.
+
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+
+use anyhow::{bail, Context, Result};
+
+use crate::client::HostCommand;
+use crate::types::{PluginDescriptor, ScanReport, ScannedPlugin};
+
+/// `$CLAP_PATH`, then the standard per-user and system folders.
+pub fn default_search_paths() -> Vec<PathBuf> {
+    let mut paths = Vec::new();
+    if let Some(list) = std::env::var_os("CLAP_PATH") {
+        paths.extend(std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        paths.push(Path::new(&home).join(".clap"));
+    }
+    paths.extend(["/usr/lib/clap", "/usr/lib64/clap", "/usr/local/lib/clap"].map(PathBuf::from));
+    paths
+}
+
+/// Every `.clap` file under `dirs`, sorted, without duplicates. Missing folders
+/// are skipped.
+pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
+    fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if depth > 0 {
+                    walk(&path, depth - 1, out);
+                }
+            } else if path.extension().is_some_and(|e| e == "clap") {
+                out.push(path);
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for dir in dirs {
+        walk(dir, 4, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// List the plugins in one file, using a separate process.
+pub fn scan_file(
+    command: &HostCommand,
+    path: &Path,
+    timeout: Duration,
+) -> Result<Vec<PluginDescriptor>> {
+    let mut child = command
+        .command()
+        .arg("scan")
+        .arg(path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("starting {}", command.program.display()))?;
+    let mut stdout = child.stdout.take().context("no stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        stdout.read_to_end(&mut out).map(|_| out)
+    });
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            bail!("scanning timed out");
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    if !status.success() {
+        bail!("scanning failed: {status}");
+    }
+    let out = reader
+        .join()
+        .map_err(|_| anyhow::anyhow!("reading the scan result failed"))??;
+    serde_json::from_slice(&out).context("unreadable scan result")
+}
+
+/// Scan several files. A failure is recorded and the rest continue.
+pub fn scan_files(command: &HostCommand, files: &[PathBuf], timeout: Duration) -> ScanReport {
+    let mut report = ScanReport::default();
+    for path in files {
+        match scan_file(command, path, timeout) {
+            Ok(found) => report
+                .plugins
+                .extend(found.into_iter().map(|descriptor| ScannedPlugin {
+                    path: path.clone(),
+                    descriptor,
+                })),
+            Err(e) => report.failures.push((path.clone(), format!("{e:#}"))),
+        }
+    }
+    report
+}

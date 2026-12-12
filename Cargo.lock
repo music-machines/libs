@@ -219,6 +219,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap-sys"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8506185e2773e968286c74ba5460a278e4c4604a224aef4d2a595383efd7d7c5"
+
+[[package]]
 name = "cmake"
 version = "0.1.58"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -600,6 +606,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "libloading"
+version = "0.9.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1832accd5a4ca2795ace4d05d15c4039be15b62d3b950eff99746a990e3cc10"
+dependencies = [
+ "cfg-if",
+ "windows-link",
+]
+
+[[package]]
 name = "log"
 version = "0.4.35"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -635,6 +651,15 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "memmap2"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6b0ca1155a9ecc25aa12e8313a119f32edf0255fea2f44839c4ac0a12b2ac157"
+dependencies = [
+ "libc",
+]
 
 [[package]]
 name = "minimal-lexical"
@@ -705,6 +730,31 @@ dependencies = [
  "mm-dsp",
  "mm-graph",
  "mm-testing",
+]
+
+[[package]]
+name = "mm-plugin"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+ "clap-sys",
+ "libc",
+ "libloading 0.9.1",
+ "memmap2",
+ "mm-graph",
+ "mm-midi",
+ "mm-plugin",
+ "mm-plugin-test",
+ "mm-testing",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "mm-plugin-test"
+version = "0.0.1"
+dependencies = [
+ "clap-sys",
 ]
 
 [[package]]

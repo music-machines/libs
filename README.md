@@ -32,10 +32,12 @@ or npm. Current limits:
 | | [`mm-playback`](crates/mm-playback) | Graph nodes that play clips and a tempo-aware metronome on a timeline |
 | Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
 | | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth and sampler |
+| Plugins | [`mm-plugin`](crates/mm-plugin/README.md) | CLAP hosting in a separate process, so a crash or hang only bypasses the plugin |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
 | Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback |
 | Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
 | Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
+| | [`mm-plugin-test`](crates/mm-plugin-test) | A CLAP plugin with deliberate faults, for tests |
 
 `mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi` and `mm-synth` also
 build for `wasm32-unknown-unknown`.
@@ -50,6 +52,7 @@ How the crates depend on each other, leaving out development dependencies:
 | `mm-graph` | `mm-dsp` |
 | `mm-midi` | `mm-core`, `mm-graph` |
 | `mm-synth` | `mm-core`, `mm-dsp`, `mm-midi` |
+| `mm-plugin` | `mm-graph`, `mm-midi` |
 | `mm-core`, `mm-dsp`, `mm-rpc`, `mm-testing` | no other crate here |
 
 ### TypeScript packages

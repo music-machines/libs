@@ -1,0 +1,104 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// A plugin found in a `.clap` file.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginDescriptor {
+    pub id: String,
+    pub name: String,
+    pub vendor: String,
+    pub version: String,
+    pub description: String,
+    /// CLAP feature strings such as `instrument` or `audio-effect`.
+    pub features: Vec<String>,
+}
+
+impl PluginDescriptor {
+    pub fn is_instrument(&self) -> bool {
+        self.features.iter().any(|f| f == "instrument")
+    }
+}
+
+/// The result of scanning several files.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct ScanReport {
+    pub plugins: Vec<ScannedPlugin>,
+    /// Files that failed, crashed or hung while being scanned, with why.
+    pub failures: Vec<(PathBuf, String)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScannedPlugin {
+    pub path: PathBuf,
+    pub descriptor: PluginDescriptor,
+}
+
+/// What a loaded plugin offers.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PluginInfo {
+    pub name: String,
+    /// Channels of the main audio input, 0 if it has none.
+    pub audio_inputs: u32,
+    /// Channels of the main audio output, 0 if it has none.
+    pub audio_outputs: u32,
+    pub note_input: bool,
+    /// Frames of latency the plugin itself reports. `PluginProcessor::latency`
+    /// adds what the process boundary costs.
+    pub latency: u32,
+    pub has_state: bool,
+}
+
+/// One plugin parameter and its current value.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ParamInfo {
+    pub id: u32,
+    pub name: String,
+    /// `/`-separated group path, empty at the top level.
+    pub module: String,
+    pub min: f64,
+    pub max: f64,
+    pub default: f64,
+    pub value: f64,
+    /// The plugin's own text for `value`, such as `-6.0 dB`.
+    pub text: String,
+    pub stepped: bool,
+    pub hidden: bool,
+    pub readonly: bool,
+    pub automatable: bool,
+}
+
+/// An event for a plugin, delivered at an exact frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PluginEvent {
+    NoteOn {
+        channel: u8,
+        key: u8,
+        velocity: u8,
+    },
+    NoteOff {
+        channel: u8,
+        key: u8,
+        velocity: u8,
+    },
+    /// Any other channel message, such as a controller or pitch bend. Dropped if
+    /// the plugin does not take raw MIDI.
+    Midi([u8; 3]),
+    Param {
+        id: u32,
+        value: f64,
+    },
+    AllNotesOff,
+}
+
+/// Whether the host process behind a plugin is usable.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Status {
+    Running,
+    /// The process exited on its own, usually a crash in the plugin.
+    Crashed,
+    /// The process stopped responding and was killed.
+    Hung,
+    /// Shut down on request.
+    Stopped,
+}

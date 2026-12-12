@@ -1,0 +1,300 @@
+//! Loading and running the test plugin in a real host process. No audio device
+//! or window is involved.
+
+mod common;
+
+use std::time::Duration;
+
+use common::*;
+use mm_plugin::{
+    find_plugin_files, scan_files, Config, Plugin, PluginEffect, PluginEvent, PluginInstrument,
+    Status,
+};
+use mm_plugin_test::{DELAY_FRAMES, DELAY_ID, GAIN_ID, PARAM_FAULT, PARAM_GAIN, SINE_ID};
+
+#[test]
+fn scanning_survives_bad_files() {
+    let fixture = Fixture::new("scan");
+    mm_plugin_test::clap_file(&fixture.dir, "crash-on-scan.clap").unwrap();
+    mm_plugin_test::clap_file(&fixture.dir, "hang-on-scan.clap").unwrap();
+    std::fs::write(fixture.dir.join("junk.clap"), b"not a library").unwrap();
+    std::fs::write(fixture.dir.join("ignored.txt"), b"").unwrap();
+
+    let files = find_plugin_files(std::slice::from_ref(&fixture.dir));
+    assert_eq!(files.len(), 4);
+    let report = scan_files(&host(), &files, Duration::from_secs(2));
+
+    let ids: Vec<_> = report
+        .plugins
+        .iter()
+        .map(|p| p.descriptor.id.as_str())
+        .collect();
+    assert_eq!(ids, [GAIN_ID, SINE_ID, DELAY_ID]);
+    assert!(report.plugins[1].descriptor.is_instrument());
+    assert!(!report.plugins[0].descriptor.is_instrument());
+    assert_eq!(report.failures.len(), 3, "{:?}", report.failures);
+}
+
+#[test]
+fn loading_errors_are_reported() {
+    let fixture = Fixture::new("errors");
+    let config = Config::realtime(RATE, BLOCK);
+    let missing = Plugin::load(&host(), &fixture.clap, "no.such.plugin", &config);
+    assert!(missing.err().unwrap().to_string().contains("no plugin"));
+    let junk = fixture.dir.join("junk.clap");
+    std::fs::write(&junk, b"not a library").unwrap();
+    assert!(Plugin::load(&host(), &junk, GAIN_ID, &config).is_err());
+    let crash = mm_plugin_test::clap_file(&fixture.dir, "crash-on-scan.clap").unwrap();
+    assert!(Plugin::load(&host(), &crash, GAIN_ID, &config).is_err());
+}
+
+#[test]
+fn offline_processing_has_no_added_latency() {
+    let fixture = Fixture::new("offline");
+    let plugin = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    let processor = plugin.processor();
+    assert_eq!(processor.latency(), 0);
+    plugin.set_param(PARAM_GAIN, 0.5).unwrap();
+
+    let input: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.01).sin()).collect();
+    let (mut l, mut r) = (vec![0.0; 1000], vec![0.0; 1000]);
+    // Longer than the host's block, so it goes across in pieces.
+    processor.process(&input, &input, &mut l, &mut r);
+    for i in 0..1000 {
+        assert_eq!(l[i], input[i] * 0.5, "frame {i}");
+        assert_eq!(r[i], input[i] * 0.5);
+    }
+    assert_eq!(processor.late_blocks(), 0);
+}
+
+#[test]
+fn realtime_processing_is_one_block_late() {
+    let fixture = Fixture::new("realtime");
+    let plugin = fixture.load(GAIN_ID, &Config::realtime(RATE, BLOCK));
+    plugin.set_param(PARAM_GAIN, 0.5).unwrap();
+    let processor = plugin.processor();
+    assert_eq!(processor.latency(), BLOCK);
+
+    assert!(all(&block(&processor, 0.5), 0.0), "pipeline fill is silent");
+    pump_until(&processor, |out| all(out, 0.25));
+}
+
+#[test]
+fn events_land_on_their_frame() {
+    let fixture = Fixture::new("events");
+    let plugin = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    let processor = plugin.processor();
+    block(&processor, 1.0);
+    processor.push_event(
+        100,
+        PluginEvent::Param {
+            id: PARAM_GAIN,
+            value: 0.0,
+        },
+    );
+    let out = block(&processor, 1.0);
+    assert!(all(&out[..100], 1.0));
+    assert!(all(&out[100..], 0.0));
+}
+
+#[test]
+fn parameters_and_state_round_trip() {
+    let fixture = Fixture::new("state");
+    let config = Config::realtime(RATE, BLOCK);
+    let plugin = fixture.load(GAIN_ID, &config);
+    assert!(plugin.info().has_state);
+    assert!(!plugin.info().note_input);
+
+    let params = plugin.params().unwrap();
+    assert_eq!(params[0].name, "Gain");
+    assert_eq!((params[0].value, params[0].max), (1.0, 2.0));
+    assert!(params[0].automatable && !params[0].stepped);
+    assert!(params[1].stepped);
+
+    // No audio is running, so these have to be flushed to the plugin.
+    plugin.set_param(PARAM_GAIN, 0.25).unwrap();
+    assert_eq!(plugin.params().unwrap()[0].value, 0.25);
+    let saved = plugin.save_state().unwrap();
+    drop(plugin);
+
+    let again = fixture.load(GAIN_ID, &config);
+    again.load_state(&saved).unwrap();
+    assert_eq!(again.params().unwrap()[0].value, 0.25);
+    assert!(again.load_state(b"xx").is_err());
+    assert_eq!(again.status(), Status::Running);
+}
+
+#[test]
+fn plugin_latency_is_reported_and_real() {
+    let fixture = Fixture::new("latency");
+    let plugin = fixture.load(DELAY_ID, &Config::offline(RATE, BLOCK));
+    assert_eq!(plugin.info().latency as usize, DELAY_FRAMES);
+    assert_eq!(plugin.latency(), DELAY_FRAMES);
+    let out = block(&plugin.processor(), 1.0);
+    assert!(all(&out[..DELAY_FRAMES], 0.0));
+    assert!(all(&out[DELAY_FRAMES..], 1.0));
+
+    let live = fixture.load(DELAY_ID, &Config::realtime(RATE, BLOCK));
+    assert_eq!(live.latency(), BLOCK + DELAY_FRAMES);
+}
+
+#[test]
+fn an_instrument_plays_notes() {
+    use mm_midi::{offline, MidiClip, MidiNode, TempoMap};
+
+    let fixture = Fixture::new("sine");
+    let plugin = fixture.load(SINE_ID, &Config::offline(48_000.0, BLOCK));
+    assert!(plugin.info().note_input);
+    assert_eq!(plugin.info().audio_inputs, 0);
+
+    let mut clip = MidiClip::new(480);
+    clip.note(480, 480, 0, 69, 127);
+    let events = clip.schedule(&TempoMap::constant(480, 120.0), 48_000, 0);
+    let mut graph = mm_graph::GraphBuilder::new();
+    let node = graph.add(MidiNode::new(
+        PluginInstrument::new(plugin.processor(), BLOCK),
+        events,
+    ));
+    let mut graph = graph.compile(node, BLOCK).unwrap();
+    let audio = offline::render(&mut graph, 48_000, 0, 72_000, BLOCK).unwrap();
+
+    // Half a second of silence, half a second of tone, then silence.
+    assert!(all(&audio.l[..24_000], 0.0));
+    let peak = audio.l[24_000..48_000]
+        .iter()
+        .fold(0.0f32, |p, &s| p.max(s.abs()));
+    assert!((peak - 0.25).abs() < 0.001, "{peak}");
+    assert!(all(&audio.l[48_000..], 0.0));
+}
+
+#[test]
+fn an_effect_node_runs_in_a_graph_and_survives_a_rebuild() {
+    let fixture = Fixture::new("node");
+    let plugin = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    plugin.set_param(PARAM_GAIN, 0.5).unwrap();
+    let build = || {
+        let mut graph = mm_graph::GraphBuilder::new();
+        let source = graph.add(mm_graph::SineSource::new(440.0, 48_000.0, 0.8));
+        let effect = graph.add(PluginEffect(plugin.processor()));
+        graph.connect(source, effect);
+        graph.compile(effect, BLOCK).unwrap()
+    };
+    let mut first = build();
+    let mut second = build();
+    for graph in [&mut first, &mut second] {
+        let out = graph.process(BLOCK).unwrap();
+        let peak = out.l.iter().fold(0.0f32, |p, &s| p.max(s.abs()));
+        assert!((0.39..=0.4).contains(&peak), "{peak}");
+    }
+}
+
+#[test]
+fn bypass_passes_the_dry_signal() {
+    let fixture = Fixture::new("bypass");
+    let plugin = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    plugin.set_param(PARAM_GAIN, 0.0).unwrap();
+    let processor = plugin.processor();
+    assert!(all(&block(&processor, 0.5), 0.0));
+    processor.set_bypass(true);
+    assert!(all(&block(&processor, 0.5), 0.5));
+    processor.set_bypass(false);
+    assert!(all(&block(&processor, 0.5), 0.0));
+}
+
+#[test]
+fn killing_the_host_process_bypasses_the_plugin() {
+    let fixture = Fixture::new("kill");
+    let plugin = fixture.load(GAIN_ID, &Config::realtime(RATE, BLOCK));
+    plugin.set_param(PARAM_GAIN, 0.5).unwrap();
+    let processor = plugin.processor();
+    pump_until(&processor, |out| all(out, 0.25));
+
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &plugin.pid().to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    wait_status(&processor, Status::Crashed);
+    pump_until(&processor, |out| all(out, 0.5));
+    assert!(plugin.params().is_err());
+}
+
+#[test]
+fn a_crash_in_processing_bypasses_the_plugin() {
+    let fixture = Fixture::new("crash");
+    let plugin = fixture.load(GAIN_ID, &Config::realtime(RATE, BLOCK));
+    let processor = plugin.processor();
+    pump_until(&processor, |out| all(out, 0.5));
+    processor.push_event(
+        0,
+        PluginEvent::Param {
+            id: PARAM_FAULT,
+            value: 1.0,
+        },
+    );
+    wait_status(&processor, Status::Crashed);
+    pump_until(&processor, |out| all(out, 0.5));
+}
+
+#[test]
+fn a_hang_in_processing_is_killed() {
+    let fixture = Fixture::new("hang");
+    let mut config = Config::realtime(RATE, BLOCK);
+    config.hang_timeout = Duration::from_millis(200);
+    let plugin = fixture.load(GAIN_ID, &config);
+    let processor = plugin.processor();
+    processor.push_event(
+        0,
+        PluginEvent::Param {
+            id: PARAM_FAULT,
+            value: 2.0,
+        },
+    );
+    let started = std::time::Instant::now();
+    wait_status(&processor, Status::Hung);
+    assert!(started.elapsed() < Duration::from_secs(3));
+    pump_until(&processor, |out| all(out, 0.5));
+}
+
+#[test]
+fn a_hang_during_an_offline_render_ends_it() {
+    let fixture = Fixture::new("hang-offline");
+    let mut config = Config::offline(RATE, BLOCK);
+    config.hang_timeout = Duration::from_millis(200);
+    let plugin = fixture.load(GAIN_ID, &config);
+    let processor = plugin.processor();
+    processor.push_event(
+        0,
+        PluginEvent::Param {
+            id: PARAM_FAULT,
+            value: 2.0,
+        },
+    );
+    assert!(all(&block(&processor, 0.5), 0.5));
+    assert_eq!(processor.status(), Status::Hung);
+}
+
+#[test]
+fn a_hang_saving_state_is_killed() {
+    let fixture = Fixture::new("hang-save");
+    let mut config = Config::realtime(RATE, BLOCK);
+    config.request_timeout = Duration::from_millis(300);
+    let plugin = fixture.load(GAIN_ID, &config);
+    plugin.set_param(PARAM_FAULT, 3.0).unwrap();
+    assert!(plugin.save_state().is_err());
+    assert_eq!(plugin.status(), Status::Hung);
+}
+
+#[test]
+fn dropping_the_plugin_stops_it() {
+    let fixture = Fixture::new("drop");
+    let plugin = fixture.load(GAIN_ID, &Config::realtime(RATE, BLOCK));
+    let processor = plugin.processor();
+    let pid = plugin.pid();
+    drop(plugin);
+    assert_eq!(processor.status(), Status::Stopped);
+    assert!(
+        !std::path::Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux"))
+    );
+    pump_until(&processor, |out| all(out, 0.5));
+}
