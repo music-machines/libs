@@ -174,8 +174,11 @@ impl MediaLibrary {
 mod tests {
     use super::*;
 
-    fn tmp(name: &str) -> std::path::PathBuf {
-        std::env::temp_dir().join(format!("mm-media-{}-{name}", std::process::id()))
+    /// A path in a folder of its own, which goes with the returned guard.
+    fn tmp(name: &str) -> (mm_testdir::TestDir, std::path::PathBuf) {
+        let dir = mm_testdir::TestDir::new("mm-media");
+        let path = dir.join(name);
+        (dir, path)
     }
 
     fn write_wav(
@@ -202,7 +205,7 @@ mod tests {
 
     #[test]
     fn decodes_stereo_wav_exactly() {
-        let p = tmp("stereo.wav");
+        let (_dir, p) = tmp("stereo.wav");
         write_wav(&p, 44_100, 2, 1000, |i, c| {
             if c == 0 {
                 i as f32 / 1000.0
@@ -219,7 +222,7 @@ mod tests {
 
     #[test]
     fn mono_is_duplicated_to_both_channels() {
-        let p = tmp("mono.wav");
+        let (_dir, p) = tmp("mono.wav");
         write_wav(&p, 48_000, 1, 100, |i, _| i as f32 / 100.0);
         let clip = load(&p).unwrap();
         assert_eq!(clip.l, clip.r);
@@ -228,7 +231,7 @@ mod tests {
 
     #[test]
     fn extra_channels_are_dropped() {
-        let p = tmp("quad.wav");
+        let (_dir, p) = tmp("quad.wav");
         write_wav(&p, 48_000, 4, 50, |_, c| c as f32 * 0.1);
         let clip = load(&p).unwrap();
         assert!((clip.l[0] - 0.0).abs() < 1e-6);
@@ -237,7 +240,7 @@ mod tests {
 
     #[test]
     fn decoding_reports_how_far_it_is_and_can_be_cancelled() {
-        let p = tmp("progress.wav");
+        let (_dir, p) = tmp("progress.wav");
         write_wav(&p, 48_000, 2, 100_000, |_, _| 0.1);
         let mut seen = Vec::new();
         let decoded = load_limited_with(&p, u64::MAX, &mut |f| {
@@ -254,10 +257,10 @@ mod tests {
 
     #[test]
     fn rejects_non_audio_and_missing_files() {
-        let p = tmp("junk.wav");
+        let (_dir, p) = tmp("junk.wav");
         std::fs::write(&p, b"this is not audio").unwrap();
         assert!(load(&p).is_err());
-        assert!(load(tmp("does-not-exist.wav")).is_err());
+        assert!(load(tmp("does-not-exist.wav").1).is_err());
     }
 }
 

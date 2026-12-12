@@ -10,10 +10,11 @@ default:
 # Everything this repo checks: format, lints, tests, WebAssembly, licences (CI runs this)
 check: fmt-check lint test wasm deny
 
-# Rust and TypeScript tests
+# Rust and TypeScript tests; fails if they leave anything in the temp directory
 test: install
-    cargo test --workspace
-    pnpm test
+    cargo test --workspace --no-run
+    scripts/tmpcheck.sh cargo test --workspace
+    scripts/tmpcheck.sh pnpm test
 
 # Clippy (warnings are errors) and TypeScript type checks
 lint: install

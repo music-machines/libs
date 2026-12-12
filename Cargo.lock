@@ -839,6 +839,7 @@ dependencies = [
  "mm-dsp",
  "mm-graph",
  "mm-media",
+ "mm-testdir",
  "mm-testing",
  "rtrb",
  "schemars",
@@ -862,6 +863,7 @@ dependencies = [
  "blake3",
  "hound",
  "mm-core",
+ "mm-testdir",
  "rubato",
  "symphonia",
 ]
@@ -908,6 +910,7 @@ dependencies = [
  "mm-midi",
  "mm-plugin",
  "mm-plugin-test",
+ "mm-testdir",
  "mm-testing",
  "serde",
  "serde_json",
@@ -926,6 +929,7 @@ name = "mm-rpc"
 version = "0.0.1"
 dependencies = [
  "anyhow",
+ "mm-testdir",
  "serde",
  "serde_json",
 ]
@@ -962,6 +966,10 @@ dependencies = [
  "mm-testing",
  "rustysynth",
 ]
+
+[[package]]
+name = "mm-testdir"
+version = "0.0.1"
 
 [[package]]
 name = "mm-testing"

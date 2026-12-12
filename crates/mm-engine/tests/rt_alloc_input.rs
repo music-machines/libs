@@ -14,7 +14,7 @@ fn counter_detects_allocation() {
 
 #[test]
 fn input_callback_does_not_allocate() {
-    let dir = std::env::temp_dir().join(format!("mm-engine-alloc-{}", std::process::id()));
+    let dir = mm_testdir::TestDir::new("mm-engine-alloc");
     for (device_channels, channels) in [
         (1, RecordChannels::Mono(0)),
         (2, RecordChannels::Stereo(0, 1)),
@@ -63,5 +63,4 @@ fn input_callback_does_not_allocate() {
         });
         assert_eq!(stopper.1, 0, "stopping");
     }
-    let _ = std::fs::remove_dir_all(&dir);
 }

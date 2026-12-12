@@ -10,3 +10,6 @@ description = "Line-delimited JSON-RPC server over stdio or a Unix socket"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+mm-testdir.workspace = true

@@ -25,6 +25,7 @@ clap-sys = { version = "0.6", optional = true }
 libloading = { version = "0.9", optional = true }
 
 [dev-dependencies]
+mm-testdir.workspace = true
 mm-plugin = { path = ".", features = ["host"] }
 mm-plugin-test = { path = "../mm-plugin-test" }
 mm-testing.workspace = true

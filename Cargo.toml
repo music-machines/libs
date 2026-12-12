@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mm-core", "crates/mm-playback", "crates/mm-testing", "crates/mm-dsp", "crates/mm-graph", "crates/mm-media", "crates/mm-engine", "crates/mm-rpc", "crates/mm-separate", "crates/mm-stretch", "crates/mm-midi", "crates/mm-midi-input", "crates/mm-synth", "crates/mm-plugin", "crates/mm-plugin-test"]
+members = ["crates/mm-core", "crates/mm-playback", "crates/mm-testing", "crates/mm-dsp", "crates/mm-graph", "crates/mm-media", "crates/mm-engine", "crates/mm-rpc", "crates/mm-separate", "crates/mm-stretch", "crates/mm-midi", "crates/mm-midi-input", "crates/mm-synth", "crates/mm-plugin", "crates/mm-plugin-test", "crates/mm-testdir"]
 
 [workspace.package]
 version = "0.0.1"
@@ -12,6 +12,7 @@ repository = "https://github.com/music-machines/libs"
 mm-core = { path = "crates/mm-core" }
 mm-graph = { path = "crates/mm-graph" }
 mm-midi = { path = "crates/mm-midi" }
+mm-testdir = { path = "crates/mm-testdir" }
 mm-testing = { path = "crates/mm-testing" }
 cpal = { version = "0.15", features = ["jack"] }
 anyhow = "1"

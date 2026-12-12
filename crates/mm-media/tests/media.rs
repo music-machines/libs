@@ -1,16 +1,14 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use mm_core::AudioClip;
 use mm_media::{
     encode, encode_with, load, load_limited, AssetId, AssetStore, ExportOptions, FlacBits, Format,
     Mp3Quality, WavBits,
 };
+use mm_testdir::TestDir;
 
-fn dir(name: &str) -> PathBuf {
-    let d = std::env::temp_dir().join(format!("mm-media-{}-{name}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&d);
-    std::fs::create_dir_all(&d).unwrap();
-    d
+fn dir(name: &str) -> TestDir {
+    TestDir::new(&format!("mm-media-{name}"))
 }
 
 fn tone(frames: usize) -> AudioClip {
@@ -74,7 +72,8 @@ fn encode_reports_ffmpeg_failures() {
 
 #[test]
 fn decoding_stops_at_the_frame_limit() {
-    let path = dir("limit").join("a.wav");
+    let d = dir("limit");
+    let path = d.join("a.wav");
     encode(&tone(48_000), 2, Format::Wav, &path, Path::new("ffmpeg")).unwrap();
     assert!(load_limited(&path, 48_000).is_ok());
     let err = load_limited(&path, 47_999).unwrap_err();

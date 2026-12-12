@@ -9,13 +9,12 @@ use mm_dsp::Sine;
 use mm_engine::live::Transport;
 use mm_engine::{InputProcessor, RecordChannels, Recorder, RecorderConfig, StartAt};
 use mm_media::AssetStore;
+use mm_testdir::TestDir;
 
 const RATE: u32 = 48_000;
 
-fn temp_dir(name: &str) -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("mm-engine-{name}-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    dir
+fn temp_dir(name: &str) -> TestDir {
+    TestDir::new(&format!("mm-engine-{name}"))
 }
 
 fn read_wav(path: &Path) -> (hound::WavSpec, Vec<f32>) {
@@ -79,7 +78,6 @@ fn loopback_records_a_tone_exactly() {
     let (spec, got) = read_wav(&take.path);
     assert_eq!(spec.channels, 1);
     assert_eq!(got, tone[64..]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -95,7 +93,6 @@ fn punch_in_is_sample_accurate_inside_a_block() {
     let (_, got) = read_wav(&take.path);
     assert_eq!(got[0], 251.0); // frame index 250
     assert_eq!(got, ramp(250, 750, 1));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -117,7 +114,6 @@ fn punch_in_uses_the_transport_timeline() {
     assert_eq!(take.frames, 60);
     let (_, got) = read_wav(&take.path);
     assert_eq!(got, ramp(40, 60, 1));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -130,7 +126,6 @@ fn late_punch_in_starts_immediately_and_reports_it() {
     let take = stop(&mut rec, &mut input);
     assert_eq!(take.start_frame, 500);
     assert_eq!(take.frames, 100);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -177,7 +172,6 @@ fn channel_selection_and_mixing() {
     let mut cfg = RecorderConfig::new(&dir);
     cfg.channels = Some(RecordChannels::Stereo(0, 1));
     assert!(Recorder::new(cfg, RATE, 1).is_err());
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -203,7 +197,6 @@ fn dropped_frames_are_counted_and_replaced_by_silence() {
     assert_eq!(got[..1000], ramp(0, 1000, 1)[..]);
     assert!(got[1000..6000].iter().all(|&s| s == 0.0));
     assert_eq!(got[6000..], ramp(6000, 1000, 1)[..]);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -218,7 +211,6 @@ fn a_drop_at_the_end_still_counts() {
     let take = stop(&mut rec, &mut input);
     assert_eq!((take.frames, take.dropped_frames), (4500, 4000));
     assert_eq!(read_wav(&take.path).1.len(), 4500);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -243,7 +235,6 @@ fn takes_are_stored_as_assets_and_can_repeat() {
     // Identical audio is stored once, and no loose take files are left over.
     assert_eq!(ids[0], ids[1]);
     assert_eq!(std::fs::read_dir(dir.join("takes")).unwrap().count(), 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -264,7 +255,6 @@ fn start_stop_state_rules() {
     rec.start(StartAt::Now).unwrap();
     input.process(&ramp(0, 10, 1));
     assert_eq!(stop(&mut rec, &mut input).frames, 10);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -298,7 +288,6 @@ fn monitoring_can_be_switched_on_and_off() {
     out.fill(0.0);
     tap.mix_into(&mut out, 2);
     assert!(out.iter().all(|&s| s == 0.0));
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -311,7 +300,6 @@ fn monitor_overrun_is_reported_when_nobody_listens() {
         input.process(&[0.1; 1024]);
     }
     assert!(rec.stats().monitor_dropped_frames.load(Ordering::Relaxed) > 0);
-    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -325,5 +313,4 @@ fn stats_and_peak_meter() {
     assert_eq!(stats.frames.load(Ordering::Relaxed), 8);
     assert_eq!(stats.take_peak(), 0.7);
     assert_eq!(stats.take_peak(), 0.0);
-    let _ = std::fs::remove_dir_all(&dir);
 }

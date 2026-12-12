@@ -20,7 +20,7 @@ fn scanning_survives_bad_files() {
     std::fs::write(fixture.dir.join("junk.clap"), b"not a library").unwrap();
     std::fs::write(fixture.dir.join("ignored.txt"), b"").unwrap();
 
-    let files = find_plugin_files(std::slice::from_ref(&fixture.dir));
+    let files = find_plugin_files(&[fixture.dir.to_path_buf()]);
     assert_eq!(files.len(), 4);
     let report = scan_files(&host(), &files, Duration::from_secs(2));
 

@@ -4,6 +4,7 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use mm_plugin::{Config, HostCommand, Plugin, PluginProcessor, Status};
+use mm_testdir::TestDir;
 
 pub const RATE: f64 = 48_000.0;
 pub const BLOCK: usize = 256;
@@ -14,26 +15,19 @@ pub fn host() -> HostCommand {
 
 /// A folder of our own holding a copy of the test plugin.
 pub struct Fixture {
-    pub dir: PathBuf,
+    pub dir: TestDir,
     pub clap: PathBuf,
 }
 
 impl Fixture {
     pub fn new(test: &str) -> Self {
-        let dir = std::env::temp_dir().join(format!("mm-plugin-{}-{test}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = TestDir::new(&format!("mm-plugin-{test}"));
         let clap = mm_plugin_test::clap_file(&dir, "test.clap").unwrap();
         Self { dir, clap }
     }
 
     pub fn load(&self, id: &str, config: &Config) -> Plugin {
         Plugin::load(&host(), &self.clap, id, config).unwrap()
-    }
-}
-
-impl Drop for Fixture {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
     }
 }
 

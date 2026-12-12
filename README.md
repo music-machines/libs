@@ -39,6 +39,7 @@ or npm. Current limits:
 | Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback, an always-running graph for live playing |
 | Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
 | Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
+| | [`mm-testdir`](crates/mm-testdir) | Temporary folders that are removed however a test ends |
 | | [`mm-plugin-test`](crates/mm-plugin-test) | A CLAP plugin with deliberate faults, for tests |
 
 `mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi`, `mm-midi-input` and

@@ -1,0 +1,9 @@
+[package]
+name = "mm-testdir"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Temporary folders for tests, removed however the test ends"
+
+[dependencies]

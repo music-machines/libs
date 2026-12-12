@@ -24,4 +24,5 @@ mm-media = { path = "../mm-media" }
 schema = ["dep:schemars"]
 
 [dev-dependencies]
+mm-testdir.workspace = true
 mm-testing.workspace = true

@@ -63,8 +63,8 @@ fn cancelling_skips_the_rest() {
 #[test]
 fn the_recorder_waits_for_the_count_in_and_neither_side_allocates() {
     let (mut p, _handle, t) = player();
-    let dir = std::env::temp_dir().join(format!("mm-countin-{}", std::process::id()));
-    let mut cfg = RecorderConfig::new(&dir);
+    let dir = mm_testdir::TestDir::new("mm-countin");
+    let mut cfg = RecorderConfig::new(dir.path());
     cfg.transport = Some(t.clone());
     let (mut rec, mut input) = Recorder::new(cfg, 48_000, 1).unwrap();
 
@@ -85,5 +85,4 @@ fn the_recorder_waits_for_the_count_in_and_neither_side_allocates() {
     // starts with the fifth, when the playhead has moved 24 frames.
     assert_eq!(take.start_frame, 4800 + 24);
     assert_eq!(take.frames, 4 * 256);
-    std::fs::remove_dir_all(dir).ok();
 }

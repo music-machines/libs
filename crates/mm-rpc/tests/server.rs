@@ -130,7 +130,8 @@ fn shutdown_stops_before_later_requests() {
 fn unix_socket_serves_clients_and_refuses_a_second_server() {
     use std::os::unix::net::UnixStream;
 
-    let path = std::env::temp_dir().join(format!("mm-rpc-{}.sock", std::process::id()));
+    let dir = mm_testdir::TestDir::new("mm-rpc");
+    let path = dir.join("rpc.sock");
     let server_path = path.clone();
     let server = std::thread::spawn(move || mm_rpc::serve_unix(Counter::default(), &server_path));
 

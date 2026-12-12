@@ -231,7 +231,7 @@ mod tests {
 
     #[test]
     fn settings_survive_a_round_trip() {
-        let dir = std::env::temp_dir().join(format!("mm-settings-{}", std::process::id()));
+        let dir = mm_testdir::TestDir::new("mm-settings");
         let path = dir.join("app/audio.json");
         assert_eq!(
             AudioSettings::load(&path).unwrap(),
@@ -242,6 +242,5 @@ mod tests {
         assert_eq!(AudioSettings::load(&path).unwrap(), s);
         std::fs::write(&path, "not json").unwrap();
         assert!(AudioSettings::load(&path).is_err());
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }
