@@ -13,7 +13,6 @@ pub const BINS: usize = 2048;
 
 pub struct DemucsStft {
     stft: Stft,
-    n_fft: usize,
     hop: usize,
 }
 
@@ -31,7 +30,6 @@ impl DemucsStft {
         assert_eq!(n_fft / 2, BINS, "the graph layout assumes n_fft / 2 bins");
         Self {
             stft: Stft::hann(n_fft, hop, true),
-            n_fft,
             hop,
         }
     }
@@ -84,7 +82,6 @@ impl DemucsStft {
         spec.push(blank);
         let total = le * self.hop + 2 * pad;
         let x = self.stft.inverse(&spec, total);
-        let _ = self.n_fft;
         x[pad..pad + samples].to_vec()
     }
 }

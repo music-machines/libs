@@ -115,8 +115,8 @@ impl Separator for OrtSeparator {
         }
 
         let plane = BINS * t;
-        for s in 0..stems {
-            for (c, dst) in [&mut out[s].l, &mut out[s].r].into_iter().enumerate() {
+        for (s, stem) in out.iter_mut().enumerate() {
+            for (c, dst) in [&mut stem.l, &mut stem.r].into_iter().enumerate() {
                 let i = s * 2 + c;
                 let p = Planes {
                     frames: t,
