@@ -17,6 +17,11 @@ pub trait Instrument: Send {
     /// Release every sounding note, as MIDI "all notes off" does (the notes
     /// still go through their release stage).
     fn all_notes_off(&mut self);
+
+    /// The timeline frame of the next call to [`render`](Self::render), for
+    /// instruments whose settings change over time. Playing live needs none of
+    /// this, so the default ignores it.
+    fn set_frame(&mut self, _frame: u64) {}
 }
 
 impl Instrument for Box<dyn Instrument> {
@@ -28,6 +33,9 @@ impl Instrument for Box<dyn Instrument> {
     }
     fn all_notes_off(&mut self) {
         (**self).all_notes_off()
+    }
+    fn set_frame(&mut self, frame: u64) {
+        (**self).set_frame(frame)
     }
 }
 
@@ -109,6 +117,7 @@ impl<I: Instrument> Node for MidiNode<I> {
         while let Some(e) = self.events.get(i).filter(|e| e.frame < end) {
             let at = (e.frame - position) as usize;
             if at > done {
+                self.instrument.set_frame(position + done as u64);
                 self.instrument
                     .render(&mut out.l[done..at], &mut out.r[done..at]);
                 done = at;
@@ -117,6 +126,7 @@ impl<I: Instrument> Node for MidiNode<I> {
             i += 1;
         }
         if done < frames {
+            self.instrument.set_frame(position + done as u64);
             self.instrument
                 .render(&mut out.l[done..frames], &mut out.r[done..frames]);
         }
