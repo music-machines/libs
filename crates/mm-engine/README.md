@@ -32,6 +32,12 @@ Sound plays while the returned `LivePlayer` is alive. Call
 `player.graph.collect()` now and then to free replaced graphs; `publish` also
 does this.
 
+## Count-in
+
+`Transport::count_in(beats, frames_per_beat, beats_per_bar)` makes the next
+playback click that many beats before the playhead moves. A recorder attached to
+the same transport waits until the count-in is over.
+
 ## Sample rate
 
 By default a device runs at its default rate, which `DeviceInfo::sample_rate`

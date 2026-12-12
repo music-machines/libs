@@ -26,10 +26,15 @@ deny:
 
 # Crates that must keep building for the browser
 wasm:
-    cargo build -p mm-core -p mm-dsp -p mm-graph -p mm-playback -p mm-midi -p mm-synth --target wasm32-unknown-unknown
+    cargo build -p mm-core -p mm-dsp -p mm-graph -p mm-playback -p mm-separate -p mm-midi -p mm-synth --target wasm32-unknown-unknown
 
 # TypeScript packages: install, typecheck, test
 ts:
     pnpm install --frozen-lockfile
     pnpm typecheck
     pnpm test
+
+# Split a song into stems with the HTDemucs ONNX model (downloads a native runtime on first build).
+# Usage: just separate song.mp3 out/
+separate input out *args:
+    cargo run --release -p mm-separate --features ort --example separate -- {{input}} {{out}} {{args}}

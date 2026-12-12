@@ -3,6 +3,10 @@
 //! Everything here is in sample frames. Apps convert their own time base (ticks,
 //! seconds) before building a [`ClipPlayer`].
 
+mod metronome;
+
+pub use metronome::{Metronome, MetronomeHandle, TempoSegment};
+
 use std::sync::Arc;
 
 use mm_core::SampleSource;

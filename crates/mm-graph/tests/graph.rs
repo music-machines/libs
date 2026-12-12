@@ -157,3 +157,49 @@ fn pan_node_ramps_across_blocks_without_a_jump() {
     assert!(left.windows(2).all(|w| w[1] <= w[0]));
     assert_eq!(left[639], 0.0);
 }
+
+#[test]
+fn fader_applies_gain_and_balance_and_ramps_without_a_jump() {
+    let handle = FaderHandle::new(0.5, 0.5);
+    let mut g = GraphBuilder::new();
+    let src = g.add(Ones);
+    let fader = g.add(Fader::new(handle.clone(), 48_000.0));
+    g.connect(src, fader);
+    let mut c = g.compile(fader, 128).unwrap();
+    let out = c.process(128).unwrap();
+    assert!(out.l[..128].iter().all(|&x| x == 0.25));
+    assert!(out.r[..128].iter().all(|&x| x == 0.5));
+
+    handle.set(1.0, 0.0);
+    let mut left = Vec::new();
+    for _ in 0..5 {
+        left.extend_from_slice(&c.process(128).unwrap().l[..128]);
+    }
+    assert_eq!(left[0], 0.25, "the first frame keeps the old gain");
+    assert!(left.windows(2).all(|w| w[1] >= w[0]));
+    let biggest = left.windows(2).map(|w| w[1] - w[0]).fold(0.0, f32::max);
+    assert!(biggest < 0.01, "no jumps: {biggest}");
+    assert_eq!(left[639], 1.0);
+}
+
+#[test]
+fn fader_output_does_not_depend_on_the_block_size() {
+    fn render(block: usize) -> Vec<f32> {
+        let handle = FaderHandle::new(1.0, 0.0);
+        let mut g = GraphBuilder::new();
+        let src = g.add(Ones);
+        let fader = g.add(Fader::new(handle.clone(), 48_000.0));
+        g.connect(src, fader);
+        let mut c = g.compile(fader, 512).unwrap();
+        let mut out = Vec::new();
+        for i in 0..(1200 / block) {
+            if i * block == 600 {
+                handle.set(0.25, -0.6);
+            }
+            out.extend_from_slice(&c.process(block).unwrap().r[..block]);
+        }
+        out
+    }
+    // The change lands at frame 600 in both renders.
+    assert_eq!(render(100), render(200));
+}

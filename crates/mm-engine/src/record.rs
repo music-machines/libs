@@ -230,7 +230,11 @@ impl InputProcessor {
             self.shared.state.store(IDLE, Ordering::Release);
             state = IDLE;
         }
-        if state == ARMED {
+        let counting_in = self
+            .transport
+            .as_ref()
+            .is_some_and(|t| t.count_in_remaining() > 0);
+        if state == ARMED && !counting_in {
             let target = match self.shared.start_mode.load(Ordering::Relaxed) {
                 0 => Some(timeline),
                 _ => {

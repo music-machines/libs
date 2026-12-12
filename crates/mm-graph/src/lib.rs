@@ -277,6 +277,68 @@ impl Node for Pan {
     }
 }
 
+struct FaderShared {
+    gain: AtomicU32,
+    pan: AtomicU32,
+}
+
+/// Sets a [`Fader`]'s gain and pan from another thread, with no locks. Cloning
+/// gives another handle to the same fader.
+#[derive(Clone)]
+pub struct FaderHandle(Arc<FaderShared>);
+
+impl FaderHandle {
+    /// `gain` is linear (1.0 is unity); `pan` is -1.0 (left) to 1.0 (right).
+    pub fn new(gain: f32, pan: f32) -> Self {
+        Self(Arc::new(FaderShared {
+            gain: AtomicU32::new(gain.to_bits()),
+            pan: AtomicU32::new(pan.to_bits()),
+        }))
+    }
+
+    /// Move to a new gain and pan. The node ramps there. Real-time safe.
+    pub fn set(&self, gain: f32, pan: f32) {
+        self.0.gain.store(gain.to_bits(), Ordering::Relaxed);
+        self.0.pan.store(pan.to_bits(), Ordering::Relaxed);
+    }
+
+    /// The `(gain, pan)` last set.
+    pub fn get(&self) -> (f32, f32) {
+        (
+            f32::from_bits(self.0.gain.load(Ordering::Relaxed)),
+            f32::from_bits(self.0.pan.load(Ordering::Relaxed)),
+        )
+    }
+}
+
+/// A channel fader: gain and balance in one node, both set through a
+/// [`FaderHandle`]. The balance law is [`mm_dsp::balance_gains`]; the gain
+/// multiplies both sides. A change is read once per block and the two side
+/// gains ramp to it in a straight line over [`PAN_RAMP_MS`], carrying on across
+/// blocks, so the result does not depend on the block size and never clicks.
+pub struct Fader {
+    handle: FaderHandle,
+    panner: mm_dsp::Panner,
+}
+
+impl Fader {
+    pub fn new(handle: FaderHandle, sample_rate: f32) -> Self {
+        let (gain, pan) = handle.get();
+        let panner = mm_dsp::Panner::with_gain(gain, pan, sample_rate, PAN_RAMP_MS);
+        Self { handle, panner }
+    }
+}
+
+impl Node for Fader {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        let (gain, pan) = self.handle.get();
+        self.panner.set_gain_and_pan(gain, pan);
+        for i in 0..frames {
+            (out.l[i], out.r[i]) = self.panner.tick(input.l[i], input.r[i]);
+        }
+    }
+}
+
 /// Reads the loudest sample seen since the last `take`. Shared between the
 /// audio thread (which writes) and the UI (which reads), with no locks.
 #[derive(Clone, Default)]

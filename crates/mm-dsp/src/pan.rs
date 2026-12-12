@@ -38,6 +38,12 @@ pub fn balance_gains(pan: f32) -> (f32, f32) {
     (1.0 - p.max(0.0), 1.0 + p.min(0.0))
 }
 
+fn sides(gain: f32, pan: f32) -> (f32, f32) {
+    let g = if gain.is_finite() { gain.max(0.0) } else { 0.0 };
+    let (l, r) = balance_gains(pan);
+    (g * l, g * r)
+}
+
 /// Applies [`balance_gains`] to a stereo signal. When the position changes,
 /// each side's gain moves to its new value in a straight line over a fixed
 /// time, however the audio is split into blocks, so a change never clicks.
@@ -56,7 +62,13 @@ impl Panner {
     /// Start at `pan` with no ramp pending. A change later takes `ramp_ms`
     /// milliseconds (`0.0` makes it instant).
     pub fn new(pan: f32, sample_rate: f32, ramp_ms: f32) -> Self {
-        let gains = balance_gains(pan);
+        Self::with_gain(1.0, pan, sample_rate, ramp_ms)
+    }
+
+    /// Like [`Panner::new`], with an overall linear `gain` applied on top of
+    /// the balance (a channel fader). See [`Panner::set_gain_and_pan`].
+    pub fn with_gain(gain: f32, pan: f32, sample_rate: f32, ramp_ms: f32) -> Self {
+        let gains = sides(gain, pan);
         Self {
             current: gains,
             target: gains,
@@ -69,7 +81,14 @@ impl Panner {
     /// Move toward a new position. A ramp already under way restarts from
     /// wherever the gains are now.
     pub fn set_pan(&mut self, pan: f32) {
-        let target = balance_gains(pan);
+        self.set_gain_and_pan(1.0, pan);
+    }
+
+    /// Move toward a new overall gain and position together. The gain
+    /// multiplies both sides after the balance law, so it can boost; a
+    /// negative or non-finite gain is treated as silence.
+    pub fn set_gain_and_pan(&mut self, gain: f32, pan: f32) {
+        let target = sides(gain, pan);
         if target == self.target {
             return;
         }
@@ -196,6 +215,22 @@ mod tests {
         p.set_pan(0.0);
         let next = p.tick(1.0, 1.0).0;
         assert!((next - mid).abs() < 1e-6, "no jump: {mid} -> {next}");
+    }
+
+    #[test]
+    fn gain_and_pan_ramp_together_and_bad_gain_is_silence() {
+        let mut p = Panner::with_gain(0.5, 0.0, 48_000.0, 10.0);
+        assert_eq!(p.tick(1.0, 1.0), (0.5, 0.5));
+        p.set_gain_and_pan(2.0, 0.5);
+        for _ in 0..480 {
+            p.tick(1.0, 1.0);
+        }
+        assert_eq!(p.gains(), (1.0, 2.0));
+        p.set_gain_and_pan(f32::NAN, 0.0);
+        for _ in 0..480 {
+            p.tick(1.0, 1.0);
+        }
+        assert_eq!(p.gains(), (0.0, 0.0));
     }
 
     #[test]

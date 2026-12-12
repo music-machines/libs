@@ -6,15 +6,18 @@
 //! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
 //! - [`Reverb`], a stereo reverb (Schroeder/Moorer style)
 //! - [`Panner`] and [`balance_gains`], a stereo balance with click-free changes
+//! - [`click_sample`], the metronome click
 //!
 //! Types that own buffers ([`Delay`], [`Reverb`]) allocate once in `new`, so
 //! build them off the audio thread. Everything after that, including changing
 //! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
 
+mod click;
 mod delay;
 mod pan;
 mod reverb;
 
+pub use click::{click_sample, CLICK_SECS};
 pub use delay::{Delay, MAX_DELAY_MS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
