@@ -63,6 +63,7 @@ How the crates depend on each other, leaving out development dependencies:
 |---|---|
 | [`@mm/rpc`](packages/rpc/README.md) | Typed client for `mm-rpc`, plus a Node launcher for a server process |
 | [`@mm/waveform`](packages/waveform/README.md) | Waveform peak cache and canvas drawing |
+| [`@mm/keys`](packages/keys/README.md) | The keyboard shortcuts the applications share |
 
 They ship as TypeScript source, so your toolchain has to compile them.
 
@@ -79,7 +80,7 @@ cargo run -p mm-media --example convert -- input.mp3 output.flac 48000
 
 ```sh
 nix develop      # or `direnv allow`
-just check       # formatting, lints, tests, WebAssembly and TypeScript
+just check       # formatting, lints, tests, WebAssembly, TypeScript and licences
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), including setup without Nix. Libraries
