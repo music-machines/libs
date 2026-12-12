@@ -56,6 +56,13 @@ runs at 48 kHz, so ffmpeg resamples other rates. Symphonia cannot decode Opus,
 so `load` does not read these files back. Dithering when reducing bit depth is
 not applied: 16-bit output is rounded by ffmpeg's converter.
 
+## Progress and cancelling
+
+`load_limited_with`, `resample_with` and `encode_with_progress` take a callback
+that is told how far the work has got, from 0 to 1, and returns `false` to stop
+it. The function then fails with `Cancelled`. Some MP3 files don't say how long
+they are; decoding them reports 0 until it is done.
+
 A complete program is in [`examples/convert.rs`](examples/convert.rs).
 
 ## Limits and safety

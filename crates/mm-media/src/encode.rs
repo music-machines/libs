@@ -5,12 +5,14 @@
 //! directly, never through a shell.
 
 use std::ffi::OsString;
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::{ChildStdin, Command, Stdio};
 
 use anyhow::{anyhow, bail, Context, Result};
 use mm_core::AudioClip;
+
+use crate::{Cancelled, Progress};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Format {
@@ -185,6 +187,24 @@ pub fn encode_with(
     dest: &Path,
     ffmpeg: &Path,
 ) -> Result<()> {
+    encode_with_progress(clip, channels, format, options, dest, ffmpeg, &mut |_| true)
+}
+
+/// Frames handed to ffmpeg between one report and the next.
+const REPORT_FRAMES: usize = 16 * 1024;
+
+/// Like [`encode_with`], telling `progress` how much of the audio ffmpeg has
+/// taken. If it says to stop, ffmpeg is killed and the result is
+/// [`Cancelled`], with `dest` possibly partly written.
+pub fn encode_with_progress(
+    clip: &AudioClip,
+    channels: u16,
+    format: Format,
+    options: &ExportOptions,
+    dest: &Path,
+    ffmpeg: &Path,
+    progress: &mut Progress,
+) -> Result<()> {
     if !(1..=2).contains(&channels) {
         bail!("can only write mono or stereo, not {channels} channels");
     }
@@ -205,30 +225,55 @@ pub fn encode_with(
         .spawn()
         .with_context(|| format!("starting {}", ffmpeg.display()))?;
     let stdin = child.stdin.take().expect("stdin was piped");
+    let mut stderr = child.stderr.take().expect("stderr was piped");
 
-    // Feed stdin from another thread while stderr is drained, so neither pipe
-    // can fill and stall the other.
-    let (fed, output) = std::thread::scope(|scope| {
-        let feeder = scope.spawn(move || -> std::io::Result<()> {
-            let mut w = BufWriter::new(stdin);
-            for (&l, &r) in clip.l.iter().zip(&clip.r) {
-                if channels == 1 {
-                    w.write_all(&((l + r) * 0.5).to_le_bytes())?;
-                } else {
-                    w.write_all(&l.to_le_bytes())?;
-                    w.write_all(&r.to_le_bytes())?;
-                }
-            }
-            w.flush()
+    // Drain stderr on another thread while stdin is fed, so neither pipe can
+    // fill and stall the other.
+    let (fed, why) = std::thread::scope(|scope| {
+        let drain = scope.spawn(move || {
+            let mut why = Vec::new();
+            stderr.read_to_end(&mut why).map(|_| why)
         });
-        let output = child.wait_with_output();
-        (feeder.join(), output)
+        let fed = feed(clip, channels, stdin, progress);
+        // Kill before waiting: a cancelled encode should not finish the file.
+        if matches!(&fed, Ok(false)) {
+            let _ = child.kill();
+        }
+        (fed, drain.join())
     });
-    let output = output?;
-    if !output.status.success() {
-        let why = String::from_utf8_lossy(&output.stderr);
-        bail!("ffmpeg failed ({}): {}", output.status, why.trim());
+    let status = child.wait()?;
+    if matches!(&fed, Ok(false)) {
+        return Err(Cancelled.into());
     }
-    fed.map_err(|_| anyhow!("writing to ffmpeg panicked"))??;
+    if !status.success() {
+        let why = why.map_err(|_| anyhow!("reading from ffmpeg panicked"))??;
+        let why = String::from_utf8_lossy(&why);
+        bail!("ffmpeg failed ({status}): {}", why.trim());
+    }
+    fed?;
     Ok(())
+}
+
+/// Write the samples to ffmpeg, closing its input at the end. Resolves false if
+/// `progress` called a halt.
+fn feed(
+    clip: &AudioClip,
+    channels: u16,
+    stdin: ChildStdin,
+    progress: &mut Progress,
+) -> std::io::Result<bool> {
+    let mut w = BufWriter::new(stdin);
+    for (i, (&l, &r)) in clip.l.iter().zip(&clip.r).enumerate() {
+        if i % REPORT_FRAMES == 0 && !progress(i as f32 / clip.l.len() as f32) {
+            return Ok(false);
+        }
+        if channels == 1 {
+            w.write_all(&((l + r) * 0.5).to_le_bytes())?;
+        } else {
+            w.write_all(&l.to_le_bytes())?;
+            w.write_all(&r.to_le_bytes())?;
+        }
+    }
+    w.flush()?;
+    Ok(progress(1.0))
 }

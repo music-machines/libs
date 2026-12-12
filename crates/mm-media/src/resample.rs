@@ -4,11 +4,19 @@ use anyhow::{Context, Result};
 use mm_core::AudioClip;
 use rubato::audioadapter::{Adapter, AdapterMut};
 use rubato::audioadapter_buffers::owned::InterleavedOwned;
-use rubato::{Fft, FixedSync, Resampler};
+use rubato::{Fft, FixedSync, Indexing, Resampler};
+
+use crate::{Cancelled, Progress};
 
 /// Convert `clip` to `target` Hz. The result has `round(frames * target / rate)`
 /// frames with no leading delay, so clip positions stay put.
 pub fn resample(clip: &AudioClip, target: u32) -> Result<AudioClip> {
+    resample_with(clip, target, &mut |_| true)
+}
+
+/// Like [`resample`], telling `progress` how far it has got after each block,
+/// and stopping with [`Cancelled`] if it says to.
+pub fn resample_with(clip: &AudioClip, target: u32, progress: &mut Progress) -> Result<AudioClip> {
     if target == clip.sample_rate || clip.l.is_empty() {
         return Ok(AudioClip {
             sample_rate: target,
@@ -26,17 +34,59 @@ pub fn resample(clip: &AudioClip, target: u32) -> Result<AudioClip> {
     let (from, to) = (clip.sample_rate as usize, target as usize);
     let mut resampler = Fft::<f32>::new(from, to, block_size(from, to), 2, FixedSync::Both)
         .with_context(|| format!("cannot resample {from} Hz to {to} Hz"))?;
-    let mut output =
-        InterleavedOwned::<f32>::new(0.0, 2, resampler.process_all_needed_output_len(frames));
-    let (_, produced) = resampler
-        .process_all_into_buffer(&input, &mut output, frames, None)
-        .context("resampling failed")?;
+    let block = resampler.input_frames_next();
+    // This is rubato's `process_all_into_buffer`, block by block so that it
+    // can report and stop. The filter's delay is skipped at the end.
+    let delay = resampler.output_delay();
+    let produced = (resampler.resample_ratio() * frames as f64).ceil() as usize;
+    let capacity =
+        resampler.process_all_needed_output_len(frames) + delay + resampler.output_frames_max();
+    let mut output = InterleavedOwned::<f32>::new(0.0, 2, capacity);
+    let mut at = Indexing {
+        input_offset: 0,
+        output_offset: 0,
+        active_channels_mask: None,
+        partial_len: None,
+    };
+    let mut step = |at: &mut Indexing| -> Result<()> {
+        let (taken, made) = resampler
+            .process_into_buffer(&input, &mut output, Some(at))
+            .context("resampling failed")?;
+        // A partial or empty block is the end of the input: the offset stays.
+        match at.partial_len {
+            None => at.input_offset += taken,
+            Some(_) => at.partial_len = Some(0),
+        }
+        at.output_offset += made;
+        let fraction = if at.partial_len.is_none() {
+            at.input_offset as f32 / frames as f32
+        } else {
+            1.0
+        };
+        if !progress(fraction) {
+            return Err(Cancelled.into());
+        }
+        Ok(())
+    };
+    // Every block takes the same number of frames (`FixedSync::Both`).
+    while frames - at.input_offset > block {
+        step(&mut at)?;
+    }
+    if at.input_offset < frames {
+        at.partial_len = Some(frames - at.input_offset);
+        step(&mut at)?;
+    }
+    // Then silence until the delayed tail is out.
+    at.partial_len = Some(0);
+    while at.output_offset < produced + delay {
+        step(&mut at)?;
+    }
 
     let channel = |c: usize| -> Vec<f32> {
         (0..wanted)
             .map(|i| {
                 if i < produced {
-                    output.read_sample(c, i).unwrap_or(0.0)
+                    output.read_sample(c, delay + i).unwrap_or(0.0)
                 } else {
                     0.0
                 }
@@ -107,6 +157,27 @@ mod tests {
     fn removes_content_above_the_new_nyquist_instead_of_aliasing_it() {
         let out = resample(&tone(48_000, 15_000.0, 1.0), 22_050).unwrap();
         assert!(rms(&out.l) < 0.005, "got {}", rms(&out.l));
+    }
+
+    #[test]
+    fn progress_climbs_to_the_end_and_cancelling_stops_it() {
+        let clip = tone(48_000, 440.0, 2.0);
+        let mut seen = Vec::new();
+        let out = resample_with(&clip, 44_100, &mut |f| {
+            seen.push(f);
+            true
+        })
+        .unwrap();
+        assert_eq!(out, resample(&clip, 44_100).unwrap());
+        assert!(seen.len() > 10 && seen.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(seen.last(), Some(&1.0));
+        let mut calls = 0;
+        let error = resample_with(&clip, 44_100, &mut |_| {
+            calls += 1;
+            calls < 3
+        })
+        .unwrap_err();
+        assert!(error.is::<Cancelled>() && calls == 3, "{error}");
     }
 
     #[test]

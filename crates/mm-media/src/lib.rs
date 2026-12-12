@@ -20,12 +20,16 @@ use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
 mod encode;
+mod progress;
 mod resample;
 mod store;
 
-pub use encode::{encode, encode_with, ExportOptions, FlacBits, Format, Mp3Quality, WavBits};
+pub use encode::{
+    encode, encode_with, encode_with_progress, ExportOptions, FlacBits, Format, Mp3Quality, WavBits,
+};
 pub use mm_core::{AudioClip, SampleSource};
-pub use resample::resample;
+pub use progress::{Cancelled, Progress};
+pub use resample::{resample, resample_with};
 pub use store::{AssetId, AssetStore};
 
 /// A decoded file, plus what the stereo clip no longer shows.
@@ -44,6 +48,17 @@ pub fn load(path: impl AsRef<Path>) -> Result<AudioClip> {
 /// Like [`load`], but give up as soon as the audio passes `max_frames`, so an
 /// untrusted file (a small, highly compressed one, say) cannot exhaust memory.
 pub fn load_limited(path: impl AsRef<Path>, max_frames: u64) -> Result<Decoded> {
+    load_limited_with(path, max_frames, &mut |_| true)
+}
+
+/// Like [`load_limited`], telling `progress` how far it has got after each
+/// packet, and stopping with [`Cancelled`] if it says to. A file that doesn't
+/// say how long it is reports zero until it is done.
+pub fn load_limited_with(
+    path: impl AsRef<Path>,
+    max_frames: u64,
+    progress: &mut Progress,
+) -> Result<Decoded> {
     let path = path.as_ref();
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
@@ -68,6 +83,7 @@ pub fn load_limited(path: impl AsRef<Path>, max_frames: u64) -> Result<Decoded> 
         .codec_params
         .sample_rate
         .ok_or_else(|| anyhow!("unknown sample rate"))?;
+    let expected = track.codec_params.n_frames.filter(|&n| n > 0);
     let mut decoder =
         symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
 
@@ -102,6 +118,10 @@ pub fn load_limited(path: impl AsRef<Path>, max_frames: u64) -> Result<Decoded> 
                         "{} is longer than the limit of {max_frames} frames",
                         path.display()
                     ));
+                }
+                let fraction = expected.map_or(0.0, |n| (l.len() as f64 / n as f64).min(1.0));
+                if !progress(fraction as f32) {
+                    return Err(Cancelled.into());
                 }
             }
             Err(SymError::DecodeError(_)) => continue, // skip a corrupt packet
@@ -213,6 +233,23 @@ mod tests {
         let clip = load(&p).unwrap();
         assert!((clip.l[0] - 0.0).abs() < 1e-6);
         assert!((clip.r[0] - 0.1).abs() < 1e-6);
+    }
+
+    #[test]
+    fn decoding_reports_how_far_it_is_and_can_be_cancelled() {
+        let p = tmp("progress.wav");
+        write_wav(&p, 48_000, 2, 100_000, |_, _| 0.1);
+        let mut seen = Vec::new();
+        let decoded = load_limited_with(&p, u64::MAX, &mut |f| {
+            seen.push(f);
+            true
+        })
+        .unwrap();
+        assert_eq!(decoded.clip.frames(), 100_000);
+        assert!(seen.len() > 1 && seen.windows(2).all(|w| w[0] <= w[1]));
+        assert_eq!(seen.last(), Some(&1.0));
+        let error = load_limited_with(&p, u64::MAX, &mut |_| false).unwrap_err();
+        assert!(error.is::<Cancelled>(), "{error}");
     }
 
     #[test]
