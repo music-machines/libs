@@ -21,6 +21,7 @@ export const SHARED = {
   import: { label: "Import audio…", keys: ["Mod+Shift+I"] },
   export: { label: "Export audio…", keys: ["Mod+Shift+E"] },
   quit: { label: "Quit", keys: ["Mod+Q"] },
+  settings: { label: "Audio settings…", keys: ["Mod+,"] },
 
   undo: { label: "Undo", keys: ["Mod+Z"], repeats: true },
   redo: { label: "Redo", keys: ["Mod+Y", "Mod+Shift+Z"], repeats: true },

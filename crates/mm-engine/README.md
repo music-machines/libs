@@ -156,3 +156,11 @@ record a generated tone without a device. Run the example with `--list`, or
 - Automated tests drive the processing code without opening a device. Opening a
   real input device, device errors, and `play_monitor` have not been exercised
   by tests.
+
+## Devices and settings
+
+`system_devices` lists what there is. `AudioSettings` is the user's choice, saved
+as JSON; `open_with_settings` opens it through a `Backend`, falling back to the
+default device with a note when the chosen one is missing or busy. Poll
+`LivePlayer::lost` and open again when a device disappears. `Mock` is a backend
+whose devices a test can plug and unplug.

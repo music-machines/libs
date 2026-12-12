@@ -3,21 +3,29 @@
 //! Rules for anything running inside the callback: no allocation, no locks,
 //! no syscalls. Cross-thread state goes through atomics.
 
+pub mod backend;
+pub mod devices;
 pub mod input;
 pub mod live;
 pub mod rates;
 pub mod record;
+pub mod settings;
 
+pub use backend::{open_with_settings, Backend, MakeGraph, Mock, System};
+pub use devices::{system_devices, AudioDevice, AudioDevices};
 pub use input::{
-    list_input_devices, open_input, play_monitor, InputDeviceInfo, InputOptions, MonitorOutput,
-    RecordingInput,
+    list_input_devices, open_input, play_monitor, play_monitor_on, InputDeviceInfo, InputOptions,
+    MonitorOutput, RecordingInput,
 };
 pub use rates::{common_rates, input_sample_rates, output_sample_rates, SampleRateRange};
 pub use record::{
     InputProcessor, InputStats, MonitorTap, RecordChannels, Recorder, RecorderConfig, StartAt, Take,
 };
+pub use settings::{
+    choose_input, choose_output, settings_path, AudioActual, AudioSettings, AudioState, Choice,
+};
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -40,6 +48,10 @@ pub struct Stats {
     pub near_misses: AtomicU64,
     /// Sum of callback times, for averaging.
     pub total_cb_ns: AtomicU64,
+    /// The device has gone, and the stream with it.
+    pub lost: AtomicBool,
+    /// Errors the stream has reported.
+    pub errors: AtomicU64,
 }
 
 impl Stats {
@@ -62,6 +74,9 @@ impl Stats {
 pub struct Config {
     /// Host name, e.g. "Alsa" or "Jack". `None` = platform default.
     pub host: Option<String>,
+    /// Output device name, as [`system_devices`] lists it. `None` = the
+    /// host's default.
+    pub device: Option<String>,
     /// Requested buffer size in frames. `None` = device default.
     pub buffer_frames: Option<u32>,
     /// Requested sample rate. `None` = the device default. Fails if the device
@@ -79,6 +94,7 @@ impl Config {
     pub fn new() -> Self {
         Self {
             host: None,
+            device: None,
             buffer_frames: None,
             sample_rate: None,
             load: 0.0,
@@ -193,11 +209,21 @@ struct Output {
     channels: u16,
 }
 
+pub(crate) fn find_output_device(host: &cpal::Host, name: Option<&str>) -> Result<cpal::Device> {
+    match name {
+        None => host
+            .default_output_device()
+            .ok_or_else(|| anyhow!("no default output device on {:?}", host.id())),
+        Some(want) => host
+            .output_devices()?
+            .find(|d| d.name().is_ok_and(|n| n == want))
+            .ok_or_else(|| anyhow!("output device '{want}' not found on {:?}", host.id())),
+    }
+}
+
 fn open_output(cfg: &Config) -> Result<Output> {
     let host = pick_host(cfg.host.as_deref())?;
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("no default output device on {:?}", host.id()))?;
+    let device = find_output_device(&host, cfg.device.as_deref())?;
     let mut supported = device.default_output_config()?;
     if let Some(rate) = cfg.sample_rate.filter(|&r| r != supported.sample_rate().0) {
         let ranges = rates::output_ranges(&device)?;
@@ -269,11 +295,24 @@ pub fn play_tone(cfg: &Config) -> Result<TonePlayer> {
 
 /// A live stream running a render graph that can be replaced while playing.
 pub struct LivePlayer {
-    _stream: cpal::Stream,
+    /// `None` for a mock device, which a test drives.
+    _stream: Option<cpal::Stream>,
     pub info: DeviceInfo,
     pub stats: Arc<Stats>,
     pub transport: Arc<live::Transport>,
     pub graph: live::GraphHandle,
+}
+
+/// Errors after which a stream is given up for lost: an unplugged device can
+/// report something else than that it is gone, over and over.
+const LOST_AFTER: u64 = 100;
+
+impl LivePlayer {
+    /// Whether the device has gone. Open another one.
+    pub fn lost(&self) -> bool {
+        self.stats.lost.load(Ordering::Relaxed)
+            || self.stats.errors.load(Ordering::Relaxed) >= LOST_AFTER
+    }
 }
 
 /// Open the output device and run the graph returned by `make(sample_rate)`
@@ -291,15 +330,23 @@ pub fn play_graph(
     if !cfg.start_paused {
         transport.play();
     }
+    let errors = stats.clone();
     let stream = out.device.build_output_stream(
         &out.stream_cfg,
         move |data: &mut [f32], _| player.process(data),
-        |err| eprintln!("audio stream error: {err}"),
+        move |err| {
+            if matches!(err, cpal::StreamError::DeviceNotAvailable) {
+                errors.lost.store(true, Ordering::Relaxed);
+            }
+            if errors.errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                eprintln!("audio stream error: {err}");
+            }
+        },
         None,
     )?;
     stream.play()?;
     Ok(LivePlayer {
-        _stream: stream,
+        _stream: Some(stream),
         info: out.info(cfg),
         stats,
         transport,

@@ -19,6 +19,7 @@ button.title = withKey("Undo", SHARED.undo); // "Undo (Ctrl+Z)"
 |---|---|
 | New, Open, Save, Save as | Mod+N, Mod+O, Mod+S, Mod+Shift+S |
 | Import, Export, Quit | Mod+Shift+I, Mod+Shift+E, Mod+Q |
+| Audio settings | Mod+, |
 | Undo, Redo | Mod+Z, Mod+Y or Mod+Shift+Z |
 | Cut, Copy, Paste, Duplicate | Mod+X, Mod+C, Mod+V, Mod+D |
 | Delete | Mod+K, Delete or Backspace |

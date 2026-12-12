@@ -160,14 +160,22 @@ pub struct MonitorOutput {
 /// Open the default output device of `host` and play `tap` on it. The output
 /// device must run at `sample_rate`, because no resampling happens.
 pub fn play_monitor(
-    mut tap: MonitorTap,
+    tap: MonitorTap,
     host: Option<&str>,
     sample_rate: u32,
 ) -> Result<MonitorOutput> {
+    play_monitor_on(tap, host, None, sample_rate)
+}
+
+/// [`play_monitor`] on the output device called `device`.
+pub fn play_monitor_on(
+    mut tap: MonitorTap,
+    host: Option<&str>,
+    device: Option<&str>,
+    sample_rate: u32,
+) -> Result<MonitorOutput> {
     let host = pick_host(host)?;
-    let device = host
-        .default_output_device()
-        .ok_or_else(|| anyhow!("no default output device on {:?}", host.id()))?;
+    let device = crate::find_output_device(&host, device)?;
     let supported = device.default_output_config()?;
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return Err(anyhow!("only f32 output supported for now"));

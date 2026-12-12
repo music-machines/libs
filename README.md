@@ -63,6 +63,7 @@ How the crates depend on each other, leaving out development dependencies:
 |---|---|
 | [`@mm/rpc`](packages/rpc/README.md) | Typed client for `mm-rpc`, plus a Node launcher for a server process |
 | [`@mm/waveform`](packages/waveform/README.md) | Waveform peak cache and canvas drawing |
+| [`@mm/audio-settings`](packages/audio-settings/README.md) | The audio and MIDI settings form the applications share |
 | [`@mm/keys`](packages/keys/README.md) | The keyboard shortcuts the applications share |
 
 They ship as TypeScript source, so your toolchain has to compile them.

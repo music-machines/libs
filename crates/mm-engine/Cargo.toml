@@ -13,7 +13,15 @@ mm-dsp = { path = "../mm-dsp" }
 mm-graph = { path = "../mm-graph" }
 rtrb = "0.3"
 hound.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars = { version = "1", optional = true }
 mm-media = { path = "../mm-media" }
+
+[features]
+# JSON schemas for the settings and device types, for applications that
+# generate their protocol types.
+schema = ["dep:schemars"]
 
 [dev-dependencies]
 mm-testing.workspace = true
