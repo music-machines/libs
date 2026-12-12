@@ -144,6 +144,21 @@ impl Synth {
         }
     }
 
+    pub fn params(&self) -> &SynthParams {
+        &self.p
+    }
+
+    /// Change the settings of a playing synth. Sounding notes carry on:
+    /// envelopes keep their level, and pitch, filter and level follow at the
+    /// next control update. `voices` is fixed at construction and ignored.
+    /// Never allocates, so it is safe on the audio thread.
+    pub fn set_params(&mut self, params: SynthParams) {
+        let voices = self.p.voices;
+        self.p = SynthParams { voices, ..params };
+        self.amp_c = EnvCoefs::new(self.p.amp, self.sample_rate);
+        self.fenv_c = EnvCoefs::new(self.p.filter_env, self.sample_rate);
+    }
+
     /// Notes currently sounding, including ones in their release.
     pub fn active_voices(&self) -> usize {
         self.voices.iter().filter(|v| v.meta.active).count()
