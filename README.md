@@ -28,6 +28,7 @@ or npm. Current limits:
 |---|---|---|
 | Shared types | [`mm-core`](crates/mm-core) | `AudioClip`, the `SampleSource` trait, waveform peaks |
 | Process audio | [`mm-dsp`](crates/mm-dsp/README.md) | Oscillator, biquad filter, compressor, delay, reverb, pan |
+| | [`mm-stretch`](crates/mm-stretch) | Offline change of speed, tempo and pitch: a phase vocoder and a sinc resampler |
 | | [`mm-graph`](crates/mm-graph/README.md) | Real-time render graph, with gain, pan and meter nodes |
 | | [`mm-playback`](crates/mm-playback) | Graph nodes that play clips and a tempo-aware metronome on a timeline |
 | Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
@@ -55,7 +56,7 @@ How the crates depend on each other, leaving out development dependencies:
 | `mm-synth` | `mm-core`, `mm-dsp`, `mm-midi` |
 | `mm-midi-input` | `mm-midi` |
 | `mm-plugin` | `mm-graph`, `mm-midi` |
-| `mm-core`, `mm-dsp`, `mm-rpc`, `mm-testing` | no other crate here |
+| `mm-core`, `mm-dsp`, `mm-rpc`, `mm-stretch`, `mm-testing` | no other crate here |
 
 ### TypeScript packages
 

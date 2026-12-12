@@ -934,6 +934,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mm-stretch"
+version = "0.0.1"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "mm-synth"
 version = "0.0.1"
 dependencies = [

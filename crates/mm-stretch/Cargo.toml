@@ -1,0 +1,10 @@
+[package]
+name = "mm-stretch"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "Change the speed, tempo or pitch of recorded audio"
+
+[dependencies]
+rustfft = "6.4"
