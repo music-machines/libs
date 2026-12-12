@@ -5,6 +5,8 @@
 //! drops it at once, `let (app, _dir) = ...` does not. Declare it before
 //! whatever uses the folder, such as a child process, so that it goes last.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::ops::Deref;
 use std::path::{Path, PathBuf};
@@ -66,6 +68,22 @@ impl Drop for TestDir {
     }
 }
 
+/// This test's folder called `prefix`: made on first use, the same one for every
+/// later call on this thread, and removed when the thread ends. libtest runs each
+/// test on a thread of its own, so that is when the test ends, passed or not.
+///
+/// For helpers that hand out paths and cannot hand out a guard. Not for the main
+/// thread of a program, whose folder may never be removed.
+#[track_caller]
+pub fn scratch(prefix: &str) -> PathBuf {
+    thread_local!(static DIRS: RefCell<HashMap<String, TestDir>> = RefCell::default());
+    DIRS.with_borrow_mut(|dirs| {
+        dirs.entry(prefix.to_owned())
+            .or_insert_with(|| TestDir::new(prefix))
+            .to_path_buf()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -87,5 +105,19 @@ mod tests {
             panic!("the test fails");
         }));
         assert!(failed.is_err() && !seen.exists());
+    }
+
+    #[test]
+    fn scratch_is_one_folder_per_thread_and_goes_with_it() {
+        let seen = std::thread::spawn(|| {
+            let first = scratch("mm-testdir-scratch");
+            assert_eq!(first, scratch("mm-testdir-scratch"));
+            assert_ne!(first, scratch("mm-testdir-other"));
+            std::fs::write(first.join("file"), "x").unwrap();
+            first
+        })
+        .join()
+        .unwrap();
+        assert!(!seen.exists());
     }
 }
