@@ -12,7 +12,7 @@
 //!   drop them here
 //! ```
 
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
@@ -36,6 +36,14 @@ pub struct Transport {
     count_in_total: AtomicU64,
     count_in_beat: AtomicU64,
     count_in_bar: AtomicU64,
+    // Where the audio thread was at a known time, for [`Transport::position_at`].
+    // Guarded by a sequence counter like the loop range; only the audio thread
+    // writes it.
+    epoch: Instant,
+    clock_seq: AtomicU64,
+    clock_nanos: AtomicU64,
+    clock_frame: AtomicI64,
+    clock_block: AtomicU64,
 }
 
 /// A loop range in sample frames: `start` is included, `end` is not.
@@ -58,7 +66,54 @@ impl Transport {
             count_in_total: AtomicU64::new(0),
             count_in_beat: AtomicU64::new(0),
             count_in_bar: AtomicU64::new(1),
+            epoch: Instant::now(),
+            clock_seq: AtomicU64::new(0),
+            clock_nanos: AtomicU64::new(0),
+            clock_frame: AtomicI64::new(0),
+            clock_block: AtomicU64::new(0),
         }
+    }
+
+    /// The frame that was being heard at `at`, while playing: what a player
+    /// pressing a key then was playing along to. It is worked out from the last
+    /// audio callback, taking one buffer of output latency into account (the
+    /// device's own latency is not known and not included). It is negative
+    /// during a count-in that started at frame 0. `None` when paused, or
+    /// before the first callback after playing started.
+    pub fn position_at(&self, at: Instant, sample_rate: u32) -> Option<i64> {
+        if !self.is_playing() {
+            return None;
+        }
+        // Retry a few times if the audio thread is writing; never spin for long.
+        for _ in 0..8 {
+            let before = self.clock_seq.load(Ordering::Acquire);
+            let nanos = self.clock_nanos.load(Ordering::Relaxed);
+            let frame = self.clock_frame.load(Ordering::Relaxed);
+            let block = self.clock_block.load(Ordering::Relaxed);
+            std::sync::atomic::fence(Ordering::Acquire);
+            if before & 1 == 1 || self.clock_seq.load(Ordering::Relaxed) != before {
+                std::hint::spin_loop();
+                continue;
+            }
+            if block == 0 {
+                return None;
+            }
+            let at = at.saturating_duration_since(self.epoch).as_nanos() as i128;
+            let elapsed = (at - nanos as i128) * sample_rate as i128 / 1_000_000_000;
+            return Some((frame as i128 + elapsed - block as i128) as i64);
+        }
+        None
+    }
+
+    /// Audio thread only: at `now` the callback started rendering `frames`
+    /// frames of timeline beginning at `frame`. Zero frames means stopped.
+    fn set_clock(&self, now: Instant, frame: i64, frames: u64) {
+        let nanos = now.saturating_duration_since(self.epoch).as_nanos() as u64;
+        self.clock_seq.fetch_add(1, Ordering::AcqRel);
+        self.clock_nanos.store(nanos, Ordering::Relaxed);
+        self.clock_frame.store(frame, Ordering::Relaxed);
+        self.clock_block.store(frames, Ordering::Relaxed);
+        self.clock_seq.fetch_add(1, Ordering::Release);
     }
 
     /// Loop `start..end` (frames) while playing. When the playhead reaches
@@ -174,9 +229,47 @@ impl Drop for Mailbox {
     }
 }
 
+impl Mailbox {
+    fn new() -> Self {
+        Self(AtomicPtr::new(std::ptr::null_mut()))
+    }
+
+    /// Control thread: leave `graph` for the audio thread, freeing one that was
+    /// left earlier and never picked up.
+    fn post(&self, graph: Compiled) {
+        let p = Box::into_raw(Box::new(graph));
+        let old = self.0.swap(p, Ordering::AcqRel);
+        if !old.is_null() {
+            // SAFETY: came from Box::into_raw in a previous `post` and the audio
+            // thread has not taken it (the swap above gave it back to us).
+            drop(unsafe { Box::from_raw(old) });
+        }
+    }
+
+    /// Audio thread: install a waiting graph into `current`, retiring the one
+    /// it replaces. Only takes it if there is room to retire the old one, so
+    /// nothing is ever dropped (freed) here.
+    fn receive(&self, current: &mut Option<Box<Compiled>>, retire: &mut Producer<Box<Compiled>>) {
+        if retire.slots() == 0 {
+            return;
+        }
+        let p = self.0.swap(std::ptr::null_mut(), Ordering::AcqRel);
+        if !p.is_null() {
+            // SAFETY: produced by Box::into_raw in `post`; the swap gave us
+            // exclusive ownership.
+            let new = unsafe { Box::from_raw(p) };
+            if let Some(old) = current.replace(new) {
+                // Cannot fail: we checked for a free slot and are the only producer.
+                let _ = retire.push(old);
+            }
+        }
+    }
+}
+
 /// Control-thread end: publish new graphs, reclaim old ones.
 pub struct GraphHandle {
     mailbox: Arc<Mailbox>,
+    monitor_mailbox: Arc<Mailbox>,
     retired: Consumer<Box<Compiled>>,
 }
 
@@ -192,13 +285,17 @@ impl GraphHandle {
     /// exercise the audio thread's full-retire-queue path.
     #[doc(hidden)]
     pub fn publish_without_collect(&mut self, graph: Compiled) {
-        let p = Box::into_raw(Box::new(graph));
-        let old = self.mailbox.0.swap(p, Ordering::AcqRel);
-        if !old.is_null() {
-            // SAFETY: came from Box::into_raw in a previous `publish` and the audio
-            // thread has not taken it (the swap above gave it back to us).
-            drop(unsafe { Box::from_raw(old) });
-        }
+        self.mailbox.post(graph);
+    }
+
+    /// Hand the audio thread a second graph, for playing instruments live. It
+    /// runs in every callback, whether or not the transport is playing, and is
+    /// added to the output. Its position counts up without stopping and has
+    /// nothing to do with the playhead, so it should hold no timeline nodes.
+    /// Publish a silent graph to stop.
+    pub fn publish_monitor(&mut self, graph: Compiled) {
+        self.collect();
+        self.monitor_mailbox.post(graph);
     }
 
     /// Drop graphs the audio thread has finished with. Returns how many.
@@ -217,6 +314,9 @@ pub struct GraphPlayer {
     mailbox: Arc<Mailbox>,
     retire: Producer<Box<Compiled>>,
     current: Option<Box<Compiled>>,
+    monitor_mailbox: Arc<Mailbox>,
+    monitor: Option<Box<Compiled>>,
+    monitor_position: u64,
     transport: Arc<Transport>,
     stats: Arc<Stats>,
     sample_rate: u32,
@@ -229,7 +329,8 @@ pub fn channel(
     channels: u16,
     stats: Arc<Stats>,
 ) -> (GraphPlayer, GraphHandle, Arc<Transport>) {
-    let mailbox = Arc::new(Mailbox(AtomicPtr::new(std::ptr::null_mut())));
+    let mailbox = Arc::new(Mailbox::new());
+    let monitor_mailbox = Arc::new(Mailbox::new());
     let (retire, retired) = RingBuffer::new(8);
     let transport = Arc::new(Transport::new());
     (
@@ -237,12 +338,19 @@ pub fn channel(
             mailbox: mailbox.clone(),
             retire,
             current: None,
+            monitor_mailbox: monitor_mailbox.clone(),
+            monitor: None,
+            monitor_position: 0,
             transport: transport.clone(),
             stats,
             sample_rate,
             channels: channels as usize,
         },
-        GraphHandle { mailbox, retired },
+        GraphHandle {
+            mailbox,
+            monitor_mailbox,
+            retired,
+        },
         transport,
     )
 }
@@ -253,20 +361,9 @@ impl GraphPlayer {
         let t0 = Instant::now();
         let frames = data.len() / self.channels;
 
-        // Only take a new graph if there is room to retire the old one, so we
-        // never have to drop (free) anything here.
-        if self.retire.slots() > 0 {
-            let p = self.mailbox.0.swap(std::ptr::null_mut(), Ordering::AcqRel);
-            if !p.is_null() {
-                // SAFETY: produced by Box::into_raw in `publish`; the swap gave us
-                // exclusive ownership.
-                let new = unsafe { Box::from_raw(p) };
-                if let Some(old) = self.current.replace(new) {
-                    // Cannot fail: we checked for a free slot and are the only producer.
-                    let _ = self.retire.push(old);
-                }
-            }
-        }
+        self.mailbox.receive(&mut self.current, &mut self.retire);
+        self.monitor_mailbox
+            .receive(&mut self.monitor, &mut self.retire);
 
         match (&mut self.current, self.transport.is_playing()) {
             (Some(graph), true) => {
@@ -276,6 +373,8 @@ impl GraphPlayer {
                 let mut pos = first;
                 let mut done = 0;
                 let left = self.transport.count_in_remaining();
+                self.transport
+                    .set_clock(t0, first as i64 - left as i64, frames as u64);
                 if left > 0 {
                     done = (left.min(frames as u64)) as usize;
                     count_in_click(
@@ -331,11 +430,41 @@ impl GraphPlayer {
                     Ordering::Acquire,
                 );
             }
-            _ => data.fill(0.0),
+            _ => {
+                self.transport.set_clock(t0, 0, 0);
+                data.fill(0.0);
+            }
         }
+        self.add_monitor(data, frames);
 
         let period_ns = frames as u64 * 1_000_000_000 / self.sample_rate as u64;
         self.stats
             .record(frames as u64, t0.elapsed().as_nanos() as u64, period_ns);
+    }
+
+    /// Mix the monitor graph into the buffer.
+    fn add_monitor(&mut self, data: &mut [f32], frames: usize) {
+        let Some(graph) = &mut self.monitor else {
+            return;
+        };
+        let ch = self.channels;
+        let mut done = 0;
+        while done < frames {
+            let n = (frames - done).min(graph.max_block());
+            let Ok(buf) = graph.process_at(self.monitor_position, n) else {
+                return;
+            };
+            for i in 0..n {
+                let frame = &mut data[(done + i) * ch..(done + i + 1) * ch];
+                if ch == 1 {
+                    frame[0] += (buf.l[i] + buf.r[i]) * 0.5;
+                } else {
+                    frame[0] += buf.l[i];
+                    frame[1] += buf.r[i];
+                }
+            }
+            done += n;
+            self.monitor_position += n as u64;
+        }
     }
 }

@@ -1,0 +1,19 @@
+[package]
+name = "mm-midi-input"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "MIDI device input: list ports, open one and receive timestamped messages"
+
+[features]
+default = ["devices"]
+# Real MIDI ports, through midir. Ignored on wasm32, where there are none.
+devices = ["dep:midir"]
+
+[dependencies]
+anyhow.workspace = true
+mm-midi = { path = "../mm-midi" }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+midir = { version = "0.11", optional = true }

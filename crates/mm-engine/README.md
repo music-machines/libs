@@ -32,6 +32,14 @@ Sound plays while the returned `LivePlayer` is alive. Call
 `player.graph.collect()` now and then to free replaced graphs; `publish` also
 does this.
 
+## Playing instruments live
+
+The graph above is silent while paused. `player.graph.publish_monitor(graph)`
+installs a second one that runs in every callback, playing or not, and is added
+to the output: put an instrument there with no scheduled events and feed it
+through `MidiNode::take_live_sender`. `Transport::position_at(instant, rate)`
+says which frame was being heard when a key was pressed, for recording it.
+
 ## Count-in
 
 `Transport::count_in(beats, frames_per_beat, beats_per_bar)` makes the next

@@ -288,3 +288,27 @@ fn saw_is_band_limited_much_better_than_naive() {
     let between = tone(&out.l, 2_000, 22_000, f0 * 4.5);
     assert!(fundamental > 20.0 * between, "{fundamental} vs {between}");
 }
+
+#[test]
+fn set_params_changes_a_sounding_note_without_retriggering() {
+    let mut s = Synth::new(sine_patch(), SR);
+    s.event(MidiMessage::NoteOn {
+        channel: 0,
+        key: 69,
+        velocity: 100,
+    });
+    let (mut l, mut r) = (vec![0.0; 24_000], vec![0.0; 24_000]);
+    s.render(&mut l, &mut r);
+    let before = tone(&l, 4_000, 24_000, 440.0);
+    s.set_params(SynthParams {
+        gain: 0.25,
+        voices: 1,
+        ..sine_patch()
+    });
+    assert_eq!(s.params().voices, SynthParams::default().voices);
+    let (mut l, mut r) = (vec![0.0; 24_000], vec![0.0; 24_000]);
+    s.render(&mut l, &mut r);
+    assert_eq!(s.active_voices(), 1, "the note is still sounding");
+    let after = tone(&l, 4_000, 24_000, 440.0);
+    assert!((after / before - 0.5).abs() < 0.02, "{after} vs {before}");
+}

@@ -26,7 +26,7 @@ deny:
 
 # Crates that must keep building for the browser
 wasm:
-    cargo build -p mm-core -p mm-dsp -p mm-graph -p mm-playback -p mm-separate -p mm-midi -p mm-synth -p mm-plugin --target wasm32-unknown-unknown
+    cargo build -p mm-core -p mm-dsp -p mm-graph -p mm-playback -p mm-separate -p mm-midi -p mm-midi-input -p mm-synth -p mm-plugin --target wasm32-unknown-unknown
 
 # TypeScript packages: install, typecheck, test
 ts:

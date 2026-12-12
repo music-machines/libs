@@ -79,6 +79,14 @@ fn synth_never_allocates() {
         let mut s = Synth::new(params, SR);
         drive(&mut s); // warm up
         assert_eq!(mm_testing::count_allocations(|| drive(&mut s)), 0);
+        let changed = SynthParams {
+            filter_cutoff: 500.0,
+            ..s.params().clone()
+        };
+        assert_eq!(
+            mm_testing::count_allocations(|| s.set_params(changed.clone())),
+            0
+        );
     }
 }
 

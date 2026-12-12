@@ -43,7 +43,8 @@ fn main() {
 
 - **`MidiMessage` / `Event`**: note on and off, control change, program change
   and pitch bend, on channels 0 to 15. A note-on with velocity 0 is turned into
-  a note-off when a file is read or a clip scheduled.
+  a note-off when a file is read or a clip scheduled. `from_bytes` decodes a
+  message from a device (see [`mm-midi-input`](../mm-midi-input/README.md)).
 - **`MidiClip`**: events sorted by tick at a resolution of `ppq` ticks per
   quarter note. `note(tick, length, channel, key, velocity)` adds a pair.
 - **`TempoMap`**: tempo changes. `tick_to_frame` and `frame_to_tick` use exact
