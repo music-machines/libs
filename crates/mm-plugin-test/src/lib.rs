@@ -22,6 +22,14 @@ pub const PARAM_FAULT: u32 = 2;
 
 pub const DELAY_FRAMES: usize = 64;
 
+/// Whether `name` is the library with cargo's hash in it.
+fn is_hashed(name: &str) -> bool {
+    name.strip_prefix(std::env::consts::DLL_PREFIX)
+        .and_then(|n| n.strip_prefix("mm_plugin_test-"))
+        .and_then(|n| n.strip_suffix(std::env::consts::DLL_SUFFIX))
+        .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 /// Copy the built plugin into `dir` as `name`. Only for tests run by cargo from a
 /// package that depends on this one: the library is found in the build folder of
 /// the test executable.
@@ -33,10 +41,20 @@ pub fn clap_file(dir: &std::path::Path, name: &str) -> std::io::Result<std::path
         std::env::consts::DLL_SUFFIX
     );
     // Cargo has used `<profile>/deps/` and `<profile>/build/<package>/<hash>/out/`.
+    // When this package is a git or registry dependency, the name in `deps/`
+    // carries a hash: `libmm_plugin_test-<hash>.so`.
     let mut found = Vec::new();
     for dir in exe.ancestors().skip(1).take(5) {
         found.push(dir.join(&file));
         found.push(dir.join("deps").join(&file));
+        let deps = std::fs::read_dir(dir.join("deps"));
+        found.extend(
+            deps.into_iter()
+                .flatten()
+                .flatten()
+                .filter(|e| is_hashed(&e.file_name().to_string_lossy()))
+                .map(|e| e.path()),
+        );
         let hashes = std::fs::read_dir(dir.join("build").join("mm-plugin-test"));
         for hash in hashes.into_iter().flatten().flatten() {
             found.push(hash.path().join("out").join(&file));
