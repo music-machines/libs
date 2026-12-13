@@ -4,7 +4,7 @@ use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap_sys::entry::clap_plugin_entry;
@@ -594,8 +594,18 @@ unsafe extern "C" fn host_log(
     severity: clap_log_severity,
     msg: *const c_char,
 ) {
-    eprintln!("plugin log {severity}: {}", text(msg));
+    // Plugins may log from the audio thread on every block: only the start of a
+    // flood is written, so that a full stderr cannot stall processing.
+    static SEEN: AtomicU32 = AtomicU32::new(0);
+    match SEEN.fetch_add(1, Ordering::Relaxed) {
+        n if n < LOG_LIMIT => eprintln!("plugin log {severity}: {}", text(msg)),
+        LOG_LIMIT => eprintln!("plugin log: further messages are dropped"),
+        _ => {}
+    }
 }
+
+/// Messages of one plugin host that reach stderr.
+const LOG_LIMIT: u32 = 200;
 
 unsafe extern "C" fn host_is_main_thread(_: *const clap_host) -> bool {
     IS_MAIN.get()
