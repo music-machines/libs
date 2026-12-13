@@ -17,7 +17,9 @@ use clap_sys::process::*;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
-use crate::{DELAY_FRAMES, MAX_DELAY_FRAMES, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN, PORT_COUNT};
+use crate::{
+    DELAY_FRAMES, MAX_DELAY_FRAMES, PARAM_DELAY, PARAM_DIVIDE, PARAM_FAULT, PARAM_GAIN, PORT_COUNT,
+};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
@@ -88,6 +90,7 @@ struct State {
     kind: Kind,
     gain: f64,
     fault: f64,
+    divide: f64,
     sample_rate: f32,
     voices: Vec<Voice>,
     delay: Vec<[f32; 2]>,
@@ -197,6 +200,7 @@ fn apply(s: &mut State, event: *const clap_event_header) {
                 let e = &*event.cast::<clap_event_param_value>();
                 match e.param_id {
                     PARAM_GAIN => s.gain = e.value,
+                    PARAM_DIVIDE => s.divide = e.value,
                     PARAM_DELAY => {
                         s.wanted = (e.value.round() as usize).clamp(1, MAX_DELAY_FRAMES);
                     }
@@ -264,7 +268,10 @@ unsafe extern "C" fn process(
             }
             let gain = s.gain as f32;
             (left[i], right[i]) = match (s.kind, input) {
-                (Kind::Gain, Some((l, r))) => (l[i] * gain, r[i] * gain),
+                (Kind::Gain, Some((l, r))) => {
+                    let gain = (s.gain / s.divide) as f32;
+                    (l[i] * gain, r[i] * gain)
+                }
                 (Kind::Delay, Some((l, r))) => {
                     let out = std::mem::replace(&mut s.delay[s.at], [l[i], r[i]]);
                     s.at = (s.at + 1) % DELAY_FRAMES;
@@ -357,7 +364,7 @@ fn copy_name(to: &mut [c_char], from: &str) {
 unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
     // SAFETY: a plugin from `create`.
     match unsafe { state(plugin) }.kind {
-        Kind::Gain => 2,
+        Kind::Gain => 3,
         Kind::Sine => 1,
         Kind::Late => 1,
         Kind::Delay | Kind::Ports => 0,
@@ -383,11 +390,18 @@ unsafe extern "C" fn param_info(
         ),
         0 => (PARAM_GAIN, "Gain", 2.0, 1.0, CLAP_PARAM_IS_AUTOMATABLE),
         1 => (PARAM_FAULT, "Fault", 3.0, 0.0, CLAP_PARAM_IS_STEPPED),
+        2 => (
+            PARAM_DIVIDE,
+            "Divide",
+            8.0,
+            1.0,
+            CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE,
+        ),
         _ => return false,
     };
     info.id = id;
     copy_name(&mut info.name, name);
-    info.min_value = if late { 1.0 } else { 0.0 };
+    info.min_value = if late || id == PARAM_DIVIDE { 1.0 } else { 0.0 };
     info.max_value = max;
     info.default_value = default;
     info.flags = flags;
@@ -401,6 +415,7 @@ unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: clap_id, out: *
         *out = match id {
             PARAM_GAIN => s.gain,
             PARAM_FAULT => s.fault,
+            PARAM_DIVIDE => s.divide,
             PARAM_DELAY => s.wanted as f64,
             _ => return false,
         };
@@ -546,6 +561,7 @@ unsafe extern "C" fn create(
         kind: *kind,
         gain: 1.0,
         fault: 0.0,
+        divide: 1.0,
         sample_rate: 48_000.0,
         voices: (0..128)
             .map(|_| Voice {

@@ -24,6 +24,8 @@ pub const PORTS_ID: &str = "org.music-machines.test.ports";
 
 /// Gain: `0..=2`, default 1. The sine instrument's level has the same id.
 pub const PARAM_GAIN: u32 = 1;
+/// Stepped, `1..=8`, default 1, on the gain plugin: its output is divided by it.
+pub const PARAM_DIVIDE: u32 = 4;
 /// Stepped: 1 aborts and 2 loops forever in `process`, 3 hangs saving state.
 pub const PARAM_FAULT: u32 = 2;
 
