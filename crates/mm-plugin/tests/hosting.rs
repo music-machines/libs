@@ -359,3 +359,36 @@ fn a_plugin_with_many_output_ports_plays_its_main_one() {
     let plugin = fixture.load(PORTS_ID, &Config::offline(RATE, BLOCK));
     assert!(all(&block(&plugin.processor(), 0.25), 0.25));
 }
+
+#[test]
+fn a_plugin_path_stays_aligned_with_a_dry_one() {
+    use mm_graph::{Buf, Bus, GraphBuilder, Node};
+    struct Impulse;
+    impl Node for Impulse {
+        fn process(&mut self, _: &Buf, _: &mut Buf, _: usize) {}
+        fn process_at(&mut self, position: u64, _: &Buf, out: &mut Buf, frames: usize) {
+            for i in 0..frames {
+                let s = f32::from(u8::from(position + i as u64 == 100));
+                (out.l[i], out.r[i]) = (s, s);
+            }
+        }
+    }
+    let fixture = Fixture::new("aligned");
+    let plugin = fixture.load(LATE_ID, &Config::offline(RATE, BLOCK));
+    let mut g = GraphBuilder::new();
+    let source = g.add(Impulse);
+    let insert = g.add(PluginEffect(plugin.processor()));
+    let master = g.add(Bus);
+    g.connect(source, insert);
+    g.connect(insert, master);
+    g.connect(source, master);
+    let mut graph = g.compile(master, BLOCK).unwrap();
+    assert_eq!(graph.latency(), DELAY_FRAMES);
+    let mut out = Vec::new();
+    for block in 0..4 {
+        let buf = graph.process_at((block * BLOCK) as u64, BLOCK).unwrap();
+        out.extend_from_slice(&buf.l[..BLOCK]);
+    }
+    assert_eq!(out.iter().position(|&s| s != 0.0), Some(100 + DELAY_FRAMES));
+    assert_eq!(out[100 + DELAY_FRAMES], 2.0);
+}

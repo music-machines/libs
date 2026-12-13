@@ -18,6 +18,10 @@ impl Node for PluginEffect {
             &mut out.r[..frames],
         );
     }
+
+    fn latency(&self) -> usize {
+        self.0.latency()
+    }
 }
 
 /// An instrument, for [`mm_midi::MidiNode`].
@@ -99,6 +103,10 @@ impl Instrument for PluginInstrument {
             }
             at += n;
         }
+    }
+
+    fn latency(&self) -> usize {
+        self.processor.latency()
     }
 
     fn all_notes_off(&mut self) {

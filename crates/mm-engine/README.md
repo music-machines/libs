@@ -164,3 +164,7 @@ as JSON; `open_with_settings` opens it through a `Backend`, falling back to the
 default device with a note when the chosen one is missing or busy. Poll
 `LivePlayer::lost` and open again when a device disappears. `Mock` is a backend
 whose devices a test can plug and unplug.
+
+`Transport::position` is where the graph is rendering. Where the graph delays
+audio to compensate for latency (see `mm-graph`), `heard_position` is what is
+coming out of it, and `position_at` allows for it too.

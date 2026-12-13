@@ -3,10 +3,20 @@
 //! `GraphBuilder` is the editable form. `compile` validates it (cycle check),
 //! topologically sorts it, and pre-allocates every buffer. `Compiled::process`
 //! then runs with no allocation, locking, or blocking.
+//!
+//! # Delay compensation
+//!
+//! A node may delay what passes through it ([`Node::latency`]). Wherever paths
+//! of different latency meet, the shorter ones are delayed to match, so that
+//! everything summed together left the sources at the same time. The graph's
+//! output then lags the timeline by [`Compiled::latency`] frames. Nodes are told
+//! the timeline position of the audio they are given, not of the block, so
+//! whatever follows the timeline (automation, say) stays in step. Latencies are
+//! read every block, so one that changes while playing is followed at once.
 
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 /// Planar stereo block.
@@ -47,6 +57,95 @@ pub trait Node: Send {
     /// override this; the default ignores the position.
     fn process_at(&mut self, _position: u64, input: &Buf, output: &mut Buf, frames: usize) {
         self.process(input, output, frames);
+    }
+
+    /// Frames by which this node delays what passes through it, now. A source
+    /// that answers late (an instrument with lookahead) reports it too. Must be
+    /// real-time safe.
+    fn latency(&self) -> usize {
+        0
+    }
+
+    /// Told before each block how many frames later this node's output is
+    /// heard at the graph's output, for nodes that report on what they see,
+    /// such as meters.
+    fn set_downstream_latency(&mut self, _frames: usize) {}
+}
+
+/// The longest path difference a delay line can be made for.
+const MAX_DELAY: usize = 1 << 22;
+/// Room every delay line has, so that a latency can grow while playing.
+const MIN_CAPACITY: usize = 1 << 15;
+
+/// Delays one edge into a summing node.
+struct DelayLine {
+    l: Vec<f32>,
+    r: Vec<f32>,
+    write: usize,
+}
+
+impl DelayLine {
+    fn new(needed: usize) -> Self {
+        let len = (needed.min(MAX_DELAY / 2) * 2)
+            .max(MIN_CAPACITY)
+            .next_power_of_two();
+        Self {
+            l: vec![0.0; len],
+            r: vec![0.0; len],
+            write: 0,
+        }
+    }
+
+    /// Add `src`, `delay` frames late, to `dst`. False if the line is too short
+    /// for that, in which case it delays as far as it can.
+    fn add(&mut self, src: &Buf, dst: &mut Buf, delay: usize, n: usize) -> bool {
+        let mask = self.l.len() - 1;
+        let held = delay.min(mask);
+        for i in 0..n {
+            let at = self.write.wrapping_add(i);
+            self.l[at & mask] = src.l[i];
+            self.r[at & mask] = src.r[i];
+            let from = at.wrapping_sub(held) & mask;
+            dst.l[i] += self.l[from];
+            dst.r[i] += self.r[from];
+        }
+        self.write = self.write.wrapping_add(n);
+        held == delay
+    }
+
+    fn clear(&mut self) {
+        self.l.fill(0.0);
+        self.r.fill(0.0);
+    }
+}
+
+struct Edge {
+    from: usize,
+    /// Only edges into nodes with several inputs ever need one.
+    delay: Option<DelayLine>,
+}
+
+#[derive(Default)]
+struct LatencyShared {
+    total: AtomicUsize,
+    short: AtomicBool,
+}
+
+/// Reads a graph's latency from another thread, also after the graph has been
+/// handed to the audio thread.
+#[derive(Clone, Default)]
+pub struct LatencyHandle(Arc<LatencyShared>);
+
+impl LatencyHandle {
+    /// Frames the graph's output lags the timeline.
+    pub fn frames(&self) -> usize {
+        self.0.total.load(Ordering::Relaxed)
+    }
+
+    /// Whether some latency has outgrown a delay line, so that paths are no
+    /// longer aligned. Compiling the graph again fixes it.
+    pub fn is_short(&self) -> bool {
+        self.0.short.load(Ordering::Relaxed)
     }
 }
 
@@ -121,29 +220,49 @@ impl GraphBuilder {
             return Err(GraphError::Cycle);
         }
 
-        let mut inputs_of = vec![Vec::new(); n];
+        let mut inputs_of: Vec<Vec<Edge>> = (0..n).map(|_| Vec::new()).collect();
         for &(a, b) in &self.edges {
-            inputs_of[b].push(a);
+            inputs_of[b].push(Edge {
+                from: a,
+                delay: None,
+            });
         }
 
-        Ok(Compiled {
+        let mut compiled = Compiled {
             nodes: self.nodes,
             order,
             inputs_of,
             ins: (0..n).map(|_| Buf::new(max_block)).collect(),
             outs: (0..n).map(|_| Buf::new(max_block)).collect(),
+            arrival: vec![0; n],
+            leaving: vec![0; n],
+            latency: LatencyHandle::default(),
             output: output.0,
             max_block,
-        })
+        };
+        compiled.update_latency();
+        for (node, edges) in compiled.inputs_of.iter_mut().enumerate() {
+            if edges.len() > 1 {
+                for edge in edges {
+                    let needed = compiled.arrival[node] - compiled.leaving[edge.from];
+                    edge.delay = Some(DelayLine::new(needed));
+                }
+            }
+        }
+        Ok(compiled)
     }
 }
 
 pub struct Compiled {
     nodes: Vec<Box<dyn Node>>,
     order: Vec<usize>,
-    inputs_of: Vec<Vec<usize>>,
+    inputs_of: Vec<Vec<Edge>>,
     ins: Vec<Buf>,
     outs: Vec<Buf>,
+    /// Latency of what each node is given, and of what it puts out.
+    arrival: Vec<usize>,
+    leaving: Vec<usize>,
+    latency: LatencyHandle,
     output: usize,
     max_block: usize,
 }
@@ -151,6 +270,43 @@ pub struct Compiled {
 impl Compiled {
     pub fn max_block(&self) -> usize {
         self.max_block
+    }
+
+    /// Frames the output lags the timeline, as of the last block (or
+    /// [`Compiled::update_latency`]).
+    pub fn latency(&self) -> usize {
+        self.leaving[self.output]
+    }
+
+    pub fn latency_handle(&self) -> LatencyHandle {
+        self.latency.clone()
+    }
+
+    /// Read every node's latency again and return the graph's. Processing does
+    /// this itself. Real-time safe.
+    pub fn update_latency(&mut self) -> usize {
+        for &i in &self.order {
+            let arrival = self.inputs_of[i]
+                .iter()
+                .map(|e| self.leaving[e.from])
+                .max()
+                .unwrap_or(0);
+            self.arrival[i] = arrival;
+            self.leaving[i] = arrival + self.nodes[i].latency();
+        }
+        let total = self.latency();
+        self.latency.0.total.store(total, Ordering::Relaxed);
+        total
+    }
+
+    /// Forget the audio held in the delay lines, for when the position jumps.
+    /// (What the nodes themselves hold is theirs.) Real-time safe.
+    pub fn flush_delays(&mut self) {
+        for edge in self.inputs_of.iter_mut().flatten() {
+            if let Some(line) = &mut edge.delay {
+                line.clear();
+            }
+        }
     }
 
     /// Run one block with no timeline position (free-running sources only).
@@ -164,15 +320,27 @@ impl Compiled {
         if frames > self.max_block {
             return Err(GraphError::BlockTooLarge);
         }
+        let total = self.update_latency();
+        let mut short = false;
         for &i in &self.order {
             self.ins[i].clear(frames);
-            for &src in &self.inputs_of[i] {
-                // `src` precedes `i` in topological order, so its output is final.
-                let (ins, outs) = (&mut self.ins, &self.outs);
-                ins[i].add(&outs[src], frames);
+            for edge in &mut self.inputs_of[i] {
+                // The source precedes `i` in topological order, so its output is final.
+                let source = &self.outs[edge.from];
+                match &mut edge.delay {
+                    Some(line) => {
+                        let delay = self.arrival[i] - self.leaving[edge.from];
+                        short |= !line.add(source, &mut self.ins[i], delay, frames);
+                    }
+                    None => self.ins[i].add(source, frames),
+                }
             }
-            self.nodes[i].process_at(position, &self.ins[i], &mut self.outs[i], frames);
+            let node = &mut self.nodes[i];
+            node.set_downstream_latency(total.saturating_sub(self.leaving[i]));
+            let at = position.saturating_sub(self.arrival[i] as u64);
+            node.process_at(at, &self.ins[i], &mut self.outs[i], frames);
         }
+        self.latency.0.short.store(short, Ordering::Relaxed);
         Ok(&self.outs[self.output])
     }
 }
@@ -365,14 +533,37 @@ impl MeterHandle {
     }
 }
 
-/// Passes audio through unchanged while recording its peak level.
+/// Blocks a meter can hold back.
+const HELD_PEAKS: usize = 512;
+
+/// Passes audio through unchanged while recording its peak level. Where the
+/// audio is heard later ([`Node::set_downstream_latency`]), so is the peak.
 pub struct PeakMeter {
     peak: MeterHandle,
+    /// Peaks waiting to be heard, with the frame count they are due at.
+    held: [(u64, f32); HELD_PEAKS],
+    first: usize,
+    len: usize,
+    clock: u64,
+    wait: usize,
 }
 
 impl PeakMeter {
     pub fn new(handle: MeterHandle) -> Self {
-        Self { peak: handle }
+        Self {
+            peak: handle,
+            held: [(0, 0.0); HELD_PEAKS],
+            first: 0,
+            len: 0,
+            clock: 0,
+            wait: 0,
+        }
+    }
+
+    fn release(&mut self) {
+        self.peak.record(self.held[self.first].1);
+        self.first = (self.first + 1) % HELD_PEAKS;
+        self.len -= 1;
     }
 }
 
@@ -385,7 +576,20 @@ impl Node for PeakMeter {
             out.r[i] = r;
             peak = peak.max(l.abs()).max(r.abs());
         }
-        self.peak.record(peak);
+        if self.len == HELD_PEAKS {
+            self.release();
+        }
+        let due = self.clock + self.wait as u64;
+        self.held[(self.first + self.len) % HELD_PEAKS] = (due, peak);
+        self.len += 1;
+        self.clock += frames as u64;
+        while self.len > 0 && self.held[self.first].0 < self.clock {
+            self.release();
+        }
+    }
+
+    fn set_downstream_latency(&mut self, frames: usize) {
+        self.wait = frames;
     }
 }
 

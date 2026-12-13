@@ -62,3 +62,39 @@ fn fader_node_does_not_allocate_while_moving() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn delay_compensation_does_not_allocate_while_latency_moves() {
+    struct Late(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+    impl Node for Late {
+        fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+            out.l[..frames].copy_from_slice(&input.l[..frames]);
+            out.r[..frames].copy_from_slice(&input.r[..frames]);
+        }
+        fn latency(&self) -> usize {
+            self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+    }
+    let latency = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(64));
+    let mut g = GraphBuilder::new();
+    let a = g.add(SineSource::new(440.0, 48_000.0, 0.3));
+    let late = g.add(Late(latency.clone()));
+    let meter = g.add(PeakMeter::new(MeterHandle::new()));
+    let m = g.add(Bus);
+    g.connect(a, late);
+    g.connect(late, m);
+    g.connect(a, meter);
+    g.connect(meter, m);
+    let mut c = g.compile(m, 512).unwrap();
+    c.process(512).unwrap();
+    let allocations = mm_testing::count_allocations(|| {
+        for i in 0..2000 {
+            latency.store((i * 137) % 100_000, std::sync::atomic::Ordering::Relaxed);
+            c.process(512).unwrap();
+            if i % 100 == 0 {
+                c.flush_delays();
+            }
+        }
+    });
+    assert_eq!(allocations, 0);
+}

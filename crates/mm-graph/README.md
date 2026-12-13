@@ -24,6 +24,14 @@ fn main() -> Result<(), mm_graph::GraphError> {
 }
 ```
 
+Delay is compensated. A node says how far it delays what passes through it
+(`Node::latency`), and wherever paths of different latency meet, the shorter ones
+are delayed to match, so the output lags the timeline by `Compiled::latency`
+frames. Nodes are told the position of the audio they are given, so automation
+stays in step, and `PeakMeter` shows a peak when it is heard. Latencies are read
+every block; `LatencyHandle::is_short` says when one has grown past what the
+graph was compiled with room for.
+
 Built-in nodes: `SineSource`, `Gain`, `Bus`, `PeakMeter`, `Pan` and `Fader`. `Pan` is a
 stereo balance that turns the far side down and never boosts, with its position
 set from any thread through a `PanHandle`. Changes ramp over 10 ms, so they do

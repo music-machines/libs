@@ -334,3 +334,48 @@ fn looping_never_allocates_even_when_the_loop_changes() {
         "looping allocated on the audio thread"
     );
 }
+
+/// A position ramp that claims to answer this late.
+struct LateRamp(usize);
+impl Node for LateRamp {
+    fn process(&mut self, _: &Buf, _: &mut Buf, _: usize) {}
+    fn process_at(&mut self, position: u64, input: &Buf, out: &mut Buf, n: usize) {
+        PositionRamp.process_at(position, input, out, n);
+    }
+    fn latency(&self) -> usize {
+        self.0
+    }
+}
+
+#[test]
+fn the_heard_position_lags_by_the_graphs_latency() {
+    let (mut p, mut h, t) = setup(2);
+    let mut g = GraphBuilder::new();
+    let s = g.add(LateRamp(100));
+    h.publish(g.compile(s, 64).unwrap());
+    let mut buf = vec![0.0f32; 128];
+    t.seek(1000);
+    assert_eq!(t.heard_position(), 1000, "paused");
+    t.play();
+    p.process(&mut buf);
+    assert_eq!((t.latency(), t.position()), (100, 1064));
+    assert_eq!(
+        t.heard_position(),
+        1000,
+        "nothing before the start is heard"
+    );
+    p.process(&mut buf);
+    assert_eq!(t.heard_position(), 1028);
+
+    // Round a loop, what is heard is still the end of it.
+    assert!(t.set_loop(1000, 1200));
+    p.process(&mut buf);
+    assert_eq!(t.position(), 1192);
+    assert_eq!(t.heard_position(), 1092);
+    p.process(&mut buf);
+    assert_eq!(t.position(), 1056);
+    assert_eq!(t.heard_position(), 1156);
+
+    t.pause();
+    assert_eq!(t.heard_position(), 1056);
+}

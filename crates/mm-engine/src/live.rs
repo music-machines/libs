@@ -44,6 +44,11 @@ pub struct Transport {
     clock_nanos: AtomicU64,
     clock_frame: AtomicI64,
     clock_block: AtomicU64,
+    // For [`Transport::heard_position`]: the graph's latency, where the current
+    // run of playback started, and whether it has looped since.
+    latency: AtomicU64,
+    run_start: AtomicU64,
+    looped: AtomicBool,
 }
 
 /// A loop range in sample frames: `start` is included, `end` is not.
@@ -71,12 +76,45 @@ impl Transport {
             clock_nanos: AtomicU64::new(0),
             clock_frame: AtomicI64::new(0),
             clock_block: AtomicU64::new(0),
+            latency: AtomicU64::new(0),
+            run_start: AtomicU64::new(0),
+            looped: AtomicBool::new(false),
         }
+    }
+
+    /// Frames the playing graph's output lags [`Transport::position`], from its
+    /// delay compensation. The device's own latency is not part of it.
+    pub fn latency(&self) -> u64 {
+        self.latency.load(Ordering::Relaxed)
+    }
+
+    /// The timeline frame now coming out of the graph: [`Transport::position`]
+    /// less the graph's [`latency`](Self::latency), going back round the loop if
+    /// it has just wrapped, and never before where playback started. While
+    /// paused it is the position itself.
+    pub fn heard_position(&self) -> u64 {
+        let position = self.position();
+        let latency = self.latency();
+        if latency == 0 || !self.is_playing() {
+            return position;
+        }
+        if self.looped.load(Ordering::Relaxed) {
+            match self.loop_range() {
+                Some(r) if position >= r.start && position - r.start < latency => {
+                    return r.end.saturating_sub(latency - (position - r.start));
+                }
+                _ => return position.saturating_sub(latency),
+            }
+        }
+        position
+            .saturating_sub(latency)
+            .max(self.run_start.load(Ordering::Relaxed))
     }
 
     /// The frame that was being heard at `at`, while playing: what a player
     /// pressing a key then was playing along to. It is worked out from the last
-    /// audio callback, taking one buffer of output latency into account (the
+    /// audio callback, taking the graph's [`latency`](Self::latency) and one
+    /// buffer of output latency into account (the
     /// device's own latency is not known and not included). It is negative
     /// during a count-in that started at frame 0. `None` when paused, or
     /// before the first callback after playing started.
@@ -100,7 +138,8 @@ impl Transport {
             }
             let at = at.saturating_duration_since(self.epoch).as_nanos() as i128;
             let elapsed = (at - nanos as i128) * sample_rate as i128 / 1_000_000_000;
-            return Some((frame as i128 + elapsed - block as i128) as i64);
+            let graph = i128::from(self.latency());
+            return Some((frame as i128 + elapsed - block as i128 - graph) as i64);
         }
         None
     }
@@ -317,6 +356,8 @@ pub struct GraphPlayer {
     monitor_mailbox: Arc<Mailbox>,
     monitor: Option<Box<Compiled>>,
     monitor_position: u64,
+    /// Where the next block of the timeline starts if nothing moves it.
+    next_position: Option<u64>,
     transport: Arc<Transport>,
     stats: Arc<Stats>,
     sample_rate: u32,
@@ -341,6 +382,7 @@ pub fn channel(
             monitor_mailbox: monitor_mailbox.clone(),
             monitor: None,
             monitor_position: 0,
+            next_position: None,
             transport: transport.clone(),
             stats,
             sample_rate,
@@ -372,6 +414,12 @@ impl GraphPlayer {
                 let first = self.transport.position();
                 let mut pos = first;
                 let mut done = 0;
+                // Started, or moved: what the delay lines hold is from elsewhere.
+                if self.next_position != Some(first) {
+                    graph.flush_delays();
+                    self.transport.run_start.store(first, Ordering::Relaxed);
+                    self.transport.looped.store(false, Ordering::Relaxed);
+                }
                 let left = self.transport.count_in_remaining();
                 self.transport
                     .set_clock(t0, first as i64 - left as i64, frames as u64);
@@ -419,9 +467,14 @@ impl GraphPlayer {
                     if let Some(r) = wrap {
                         if pos == r.end {
                             pos = r.start;
+                            self.transport.looped.store(true, Ordering::Relaxed);
                         }
                     }
                 }
+                self.next_position = Some(pos);
+                self.transport
+                    .latency
+                    .store(graph.latency() as u64, Ordering::Relaxed);
                 // A seek made during this callback wins over our advance.
                 let _ = self.transport.position.compare_exchange(
                     first,
@@ -431,6 +484,7 @@ impl GraphPlayer {
                 );
             }
             _ => {
+                self.next_position = None;
                 self.transport.set_clock(t0, 0, 0);
                 data.fill(0.0);
             }

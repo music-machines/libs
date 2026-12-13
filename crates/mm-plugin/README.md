@@ -63,7 +63,8 @@ signal for a moment.
 | Host too slow | that block is the dry signal | the render waits |
 
 `Plugin::latency` is the total: the added latency plus what the plugin reports.
-This crate does not compensate for it. In realtime mode the latency must be at
+The nodes pass it to `mm-graph`, which delays parallel paths to match. In
+realtime mode the latency must be at
 least the size of the audio callback.
 
 ## Failures

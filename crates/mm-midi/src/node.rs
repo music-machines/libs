@@ -22,6 +22,11 @@ pub trait Instrument: Send {
     /// instruments whose settings change over time. Playing live needs none of
     /// this, so the default ignores it.
     fn set_frame(&mut self, _frame: u64) {}
+
+    /// Frames between a message and its sound; see [`mm_graph::Node::latency`].
+    fn latency(&self) -> usize {
+        0
+    }
 }
 
 impl Instrument for Box<dyn Instrument> {
@@ -98,6 +103,10 @@ impl<I: Instrument> MidiNode<I> {
 impl<I: Instrument> Node for MidiNode<I> {
     fn process(&mut self, input: &Buf, output: &mut Buf, frames: usize) {
         self.process_at(0, input, output, frames);
+    }
+
+    fn latency(&self) -> usize {
+        self.instrument.latency()
     }
 
     fn process_at(&mut self, position: u64, _input: &Buf, out: &mut Buf, frames: usize) {
