@@ -589,6 +589,17 @@ impl Plugin {
         Ok(())
     }
 
+    /// Bring the latency and tail up to date after [`Self::load_state`] or
+    /// [`Self::set_param`], by running silence through the plugin and then
+    /// resetting it. Does nothing once audio has been sent: a running plugin
+    /// reports changes by itself. Call it once, after all the restoring: a
+    /// plugin's free-running oscillators may remember the silence, so the same
+    /// calls give the same render.
+    pub fn settle(&self) -> Result<()> {
+        self.request(Request::Settle, &[])?;
+        Ok(())
+    }
+
     /// Total latency in frames; see [`PluginProcessor::latency`].
     pub fn latency(&self) -> usize {
         self.processor.latency()

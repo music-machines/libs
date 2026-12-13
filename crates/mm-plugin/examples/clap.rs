@@ -224,6 +224,7 @@ fn check(
     let second = load(&offline)?;
     if plugin.info().has_state {
         second.load_state(&state)?;
+        second.settle()?;
         play(&second, 4, false);
         running(&second, "after restoring state")?;
         let differ = differences(&after, &second.params()?);

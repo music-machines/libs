@@ -214,12 +214,14 @@ fn handle(
         Request::Params => ok(Response::Params(loaded.instance.params())),
         Request::SetParam { id, value } => {
             loaded.audio.set_param(id, value)?;
-            loaded.settle()?;
             ok(Response::Ok)
         }
         Request::SaveState => Ok((Response::Ok, loaded.instance.save_state()?)),
         Request::LoadState => {
             loaded.instance.load_state(&blob)?;
+            ok(Response::Ok)
+        }
+        Request::Settle => {
             loaded.settle()?;
             ok(Response::Ok)
         }

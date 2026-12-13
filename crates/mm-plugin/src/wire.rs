@@ -29,6 +29,7 @@ pub(crate) enum Request {
     /// The state is the frame's blob.
     LoadState,
     Latency,
+    Settle,
 }
 
 #[derive(Serialize, Deserialize, Debug)]

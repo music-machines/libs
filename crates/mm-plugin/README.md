@@ -45,11 +45,11 @@ instance; `--only TEXT` narrows it by name or id.
 
 ## Latency and tail
 
-Many plugins only learn their latency once they process. So before any audio has
-been sent (at load, and after a parameter or state change) the host runs a block
-of silence through the plugin, honours a restart if it asks for one, and resets
-it: `PluginInfo::latency` and `tail` are what will be heard. While audio is
-running, a restart request deactivates and activates the plugin, and
+Many plugins only learn their latency once they process. So at load the host
+runs a block of silence through the plugin, honours a restart if it asks for one,
+and resets it: `PluginInfo::latency` and `tail` are what will be heard. After
+restoring state or parameters, call `Plugin::settle` once to do the same again.
+While audio is running, a restart request deactivates and activates the plugin, and
 `PluginProcessor::latency` and `tail` then give the new figures. Both are cheap
 to read from the audio thread. During the restart a live stream gets the dry
 signal for a moment.

@@ -329,9 +329,11 @@ fn restoring_state_before_processing_updates_the_latency() {
     let config = Config::offline(RATE, BLOCK);
     let first = fixture.load(LATE_ID, &config);
     first.set_param(PARAM_DELAY, 300.0).unwrap();
+    first.settle().unwrap();
     assert_eq!(first.latency(), 300);
     let second = fixture.load(LATE_ID, &config);
     second.load_state(&first.save_state().unwrap()).unwrap();
+    second.settle().unwrap();
     assert_eq!(second.latency(), 300);
     assert_eq!(measured_delay(&second.processor()), 300);
 }
