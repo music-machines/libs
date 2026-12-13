@@ -3,6 +3,8 @@
 //! - [`Sine`], an oscillator
 //! - [`Biquad`], with low-pass, high-pass, peak and shelf filters
 //! - [`Compressor`], a stereo-linked feed-forward compressor
+//! - [`ChannelEq`], six filter bands in a row
+//! - [`Limiter`], a brickwall peak limiter without latency
 //! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
 //! - [`Reverb`], a stereo reverb (Schroeder/Moorer style)
 //! - [`Panner`] and [`balance_gains`], a stereo balance with click-free changes
@@ -14,11 +16,15 @@
 
 mod click;
 mod delay;
+mod eq;
+mod limiter;
 mod pan;
 mod reverb;
 
 pub use click::{click_sample, CLICK_SECS};
 pub use delay::{Delay, MAX_DELAY_MS};
+pub use eq::{ChannelEq, EqBand, EQ_BANDS, EQ_KINDS};
+pub use limiter::Limiter;
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
 
@@ -150,6 +156,20 @@ impl Biquad {
         self.b2 = other.b2;
         self.a1 = other.a1;
         self.a2 = other.a2;
+    }
+
+    /// The gain in dB this filter gives a sine at `freq_hz`.
+    pub fn response_db(&self, freq_hz: f32, sample_rate: f32) -> f32 {
+        let w = f64::from(std::f32::consts::TAU * freq_hz / sample_rate);
+        // |c0 + c1 z^-1 + c2 z^-2|^2 on the unit circle.
+        let power = |c0: f32, c1: f32, c2: f32| {
+            let (c0, c1, c2) = (f64::from(c0), f64::from(c1), f64::from(c2));
+            let re = c0 + c1 * w.cos() + c2 * (2.0 * w).cos();
+            let im = c1 * w.sin() + c2 * (2.0 * w).sin();
+            re * re + im * im
+        };
+        let ratio = power(self.b0, self.b1, self.b2) / power(1.0, self.a1, self.a2);
+        (10.0 * ratio.max(1e-12).log10()) as f32
     }
 
     pub fn reset(&mut self) {

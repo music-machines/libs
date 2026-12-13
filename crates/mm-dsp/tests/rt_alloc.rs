@@ -33,3 +33,29 @@ fn delay_reverb_and_pan_do_not_allocate_while_processing() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn eq_and_limiter_do_not_allocate_even_being_built() {
+    let band = EqBand {
+        on: true,
+        freq_hz: 1000.0,
+        q: 1.0,
+        gain_db: 3.0,
+    };
+    let allocations = mm_testing::count_allocations(|| {
+        let mut eq = ChannelEq::new(&[band; EQ_BANDS], 48_000.0);
+        let mut limiter = Limiter::new(6.0, -1.0, 50.0, 48_000.0);
+        for i in 0..2000 {
+            eq.set(
+                &[EqBand {
+                    on: i % 2 == 0,
+                    ..band
+                }; EQ_BANDS],
+            );
+            limiter.retune(&Limiter::new(3.0, -3.0, 80.0, 48_000.0));
+            let (l, r) = eq.tick(0.5, -0.5);
+            limiter.tick(l, r);
+        }
+    });
+    assert_eq!(allocations, 0);
+}
