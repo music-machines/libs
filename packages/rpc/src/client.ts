@@ -34,6 +34,8 @@ export class RpcClient<Req extends RequestShape, Res, Ev> {
   private nextId = 1;
   private pending = new Map<number, Pending<Res>>();
   private listeners = new Set<(e: Ev) => void>();
+  /** Why the server is gone, once it is. */
+  private closed: string | null = null;
 
   constructor(private transport: Transport) {
     transport.onLine((line) => this.receive(line));
@@ -59,8 +61,12 @@ export class RpcClient<Req extends RequestShape, Res, Ev> {
     return () => this.listeners.delete(cb);
   }
 
-  /** Fail every request still waiting, e.g. when the server process dies. */
+  /**
+   * Fail every request still waiting, and every later one, e.g. when the server
+   * process dies. A restarted server needs a new client.
+   */
   closeAll(reason: string) {
+    this.closed = reason;
     for (const p of this.pending.values()) p.reject(new Error(reason));
     this.pending.clear();
   }
@@ -69,6 +75,8 @@ export class RpcClient<Req extends RequestShape, Res, Ev> {
     method: M,
     ...params: [ParamsOf<Req, M>] extends [never] ? [] : [ParamsOf<Req, M>]
   ): Promise<Res> {
+    // Nothing would answer, so waiting would never end.
+    if (this.closed !== null) return Promise.reject(new Error(this.closed));
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
       this.pending.set(id, { resolve, reject });

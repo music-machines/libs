@@ -41,6 +41,12 @@ it("delivers events until unsubscribed and fails pending calls when closed", asy
   await expect(p).rejects.toThrow("server exited");
 });
 
+it("fails a call made after closing instead of waiting for ever", async () => {
+  const { client } = setup();
+  client.closeAll("server exited");
+  await expect(client.call("get")).rejects.toThrow("server exited");
+});
+
 // Compile-time checks: wrong and missing params must not type-check.
 // @ts-expect-error wrong field type
 void ((c: RpcClient<Req, number, Ev>) => c.call("add", { amount: "x" }));

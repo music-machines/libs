@@ -22,7 +22,7 @@ export async function addFive(transport: Transport): Promise<number> {
 ```
 
 A failed request rejects with `RpcError`. Call `closeAll` when the connection
-ends, so waiting requests don't hang.
+ends: waiting requests and any made later reject, so none hang.
 
 `@mm/rpc/node` is for Node only, such as Electron's main process.
 `startSidecar(binary, args, onLine, onExit)` runs a server as a child process and
