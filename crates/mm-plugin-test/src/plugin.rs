@@ -10,6 +10,7 @@ use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
 use clap_sys::ext::tail::*;
 use clap_sys::factory::plugin_factory::*;
+use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
 use clap_sys::id::{clap_id, CLAP_INVALID_ID};
 use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
@@ -28,6 +29,7 @@ enum Kind {
     Delay,
     Late,
     Ports,
+    Clock,
 }
 
 struct Features([*const c_char; 2]);
@@ -56,7 +58,7 @@ const fn descriptor(
     }
 }
 
-static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 5] = [
+static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 6] = [
     (
         Kind::Gain,
         descriptor(c"org.music-machines.test.gain", c"Test Gain", &EFFECT),
@@ -76,6 +78,10 @@ static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 5] = [
     (
         Kind::Ports,
         descriptor(c"org.music-machines.test.ports", c"Test Ports", &EFFECT),
+    ),
+    (
+        Kind::Clock,
+        descriptor(c"org.music-machines.test.clock", c"Test Clock", &EFFECT),
     ),
 ];
 
@@ -257,11 +263,18 @@ unsafe extern "C" fn process(
         });
         let mut next = 0;
         s.processed = true;
+        let mut clock = p.transport.as_ref().copied();
+        // The frame of this block that `clock` was said for.
+        let mut since = 0;
         for i in 0..n {
             while next < count {
                 let e = event(next);
                 if (*e).time as usize > i {
                     break;
+                }
+                if (*e).type_ == CLAP_EVENT_TRANSPORT {
+                    clock = Some(*e.cast::<clap_event_transport>());
+                    since = i;
                 }
                 apply(s, e);
                 next += 1;
@@ -283,6 +296,16 @@ unsafe extern "C" fn process(
                     (out[0], out[1])
                 }
                 (Kind::Late | Kind::Ports, Some((l, r))) => (l[i] * gain, r[i] * gain),
+                (Kind::Clock, _) => clock.map_or((0.0, 0.0), |t| {
+                    let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
+                    let moved = match playing {
+                        true => (i - since) as f64 / f64::from(s.sample_rate) * t.tempo / 60.0,
+                        false => 0.0,
+                    };
+                    let beats = t.song_pos_beats as f64 / CLAP_BEATTIME_FACTOR as f64 + moved;
+                    let tempo = if playing { t.tempo } else { -t.tempo };
+                    ((tempo / 1000.0) as f32, (beats / 1000.0) as f32)
+                }),
                 _ => {
                     let mut sum = 0.0;
                     for v in s.voices.iter_mut().filter(|v| v.on) {
@@ -367,7 +390,7 @@ unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
         Kind::Gain => 3,
         Kind::Sine => 1,
         Kind::Late => 1,
-        Kind::Delay | Kind::Ports => 0,
+        Kind::Delay | Kind::Ports | Kind::Clock => 0,
     }
 }
 

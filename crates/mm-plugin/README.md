@@ -54,6 +54,14 @@ While audio is running, a restart request deactivates and activates the plugin, 
 to read from the audio thread. During the restart a live stream gets the dry
 signal for a moment.
 
+## Transport
+
+`PluginProcessor::push_transport` says where the song is at a frame of the next
+block: playing or not, tempo, position and time signature. The plugin gets it as
+CLAP's transport, and between calls the host runs the position on at that
+tempo. Say it again at every tempo change and after a jump. A plugin never told
+gets no transport and runs free.
+
 ## Realtime and offline
 
 | | `Config::realtime` | `Config::offline` |
@@ -87,7 +95,7 @@ Drop the last clone off the audio thread.
   place of futexes, and only its data types exist elsewhere.
 - No plugin windows. Parameter changes a plugin makes itself are seen the next
   time you ask for `params`.
-- No transport or tempo is passed to plugins, and no modulation, note
+- No loop points or recording state in the transport, and no modulation, note
   expression or sidechain inputs.
 - Audio is stereo, on each plugin's first port: a mono port gets the average,
   and further ports (side chains, separate outputs) get silence or are ignored.

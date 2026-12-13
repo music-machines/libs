@@ -17,7 +17,7 @@ use memmap2::{MmapOptions, MmapRaw};
 use crate::types::PluginEvent;
 
 const MAGIC: u32 = 0x6d6d_706c;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 pub(crate) const EVENT_CAPACITY: usize = 4096;
 
@@ -69,6 +69,14 @@ impl RawEvent {
             PluginEvent::Midi([x, y, z]) => (2, bytes(x, y, z), 0.0),
             PluginEvent::Param { id, value } => (3, id, value),
             PluginEvent::AllNotesOff => (4, 0, 0.0),
+            PluginEvent::Tempo {
+                bpm,
+                playing,
+                numerator,
+                denominator,
+            } => (5, bytes(u8::from(playing), numerator, denominator), bpm),
+            PluginEvent::Beats(beats) => (6, 0, beats),
+            PluginEvent::Seconds(seconds) => (7, 0, seconds),
         };
         Self {
             frame,
@@ -98,6 +106,14 @@ impl RawEvent {
                 value: self.value,
             },
             4 => PluginEvent::AllNotesOff,
+            5 => PluginEvent::Tempo {
+                bpm: self.value,
+                playing: x != 0,
+                numerator: y,
+                denominator: z,
+            },
+            6 => PluginEvent::Beats(self.value),
+            7 => PluginEvent::Seconds(self.value),
             _ => return None,
         })
     }

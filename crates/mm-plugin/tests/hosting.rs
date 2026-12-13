@@ -8,11 +8,11 @@ use std::time::Duration;
 use common::*;
 use mm_plugin::{
     find_plugin_files, scan_files, Config, Plugin, PluginEffect, PluginEvent, PluginInstrument,
-    Status,
+    Status, Transport,
 };
 use mm_plugin_test::{
-    DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN, PORTS_ID,
-    SINE_ID,
+    CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN,
+    PORTS_ID, SINE_ID,
 };
 
 #[test]
@@ -32,7 +32,10 @@ fn scanning_survives_bad_files() {
         .iter()
         .map(|p| p.descriptor.id.as_str())
         .collect();
-    assert_eq!(ids, [GAIN_ID, SINE_ID, DELAY_ID, LATE_ID, PORTS_ID]);
+    assert_eq!(
+        ids,
+        [GAIN_ID, SINE_ID, DELAY_ID, LATE_ID, PORTS_ID, CLOCK_ID]
+    );
     assert!(report.plugins[1].descriptor.is_instrument());
     assert!(!report.plugins[0].descriptor.is_instrument());
     assert_eq!(report.failures.len(), 3, "{:?}", report.failures);
@@ -391,4 +394,63 @@ fn a_plugin_path_stays_aligned_with_a_dry_one() {
     }
     assert_eq!(out.iter().position(|&s| s != 0.0), Some(100 + DELAY_FRAMES));
     assert_eq!(out[100 + DELAY_FRAMES], 2.0);
+}
+
+#[test]
+fn the_transport_reaches_the_plugin_and_runs_on_between_calls() {
+    let fixture = Fixture::new("clock");
+    let plugin = fixture.load(CLOCK_ID, &Config::offline(RATE, BLOCK));
+    let processor = plugin.processor();
+    let silence = vec![0.0; 1000];
+    let run = || {
+        let (mut l, mut r) = (vec![0.0; 1000], vec![0.0; 1000]);
+        processor.process(&silence, &silence, &mut l, &mut r);
+        (l, r)
+    };
+    // The plugin's numbers are thousandths.
+    let near = |got: f32, want: f64| {
+        assert!(
+            (f64::from(got) * 1000.0 - want).abs() < 1e-3,
+            "{got} {want}"
+        )
+    };
+    // Quarter notes in `frames` at `tempo`.
+    let quarters = |frames: usize, tempo: f64| frames as f64 / RATE * tempo / 60.0;
+
+    near(run().0[0], 0.0); // nothing said yet
+
+    let at = |tempo, beats| Transport {
+        playing: true,
+        tempo,
+        beats,
+        seconds: 1.0,
+        numerator: 3,
+        denominator: 4,
+    };
+    processor.push_transport(0, &at(120.0, 8.0));
+    processor.push_transport(600, &at(90.0, 20.0));
+    let (l, r) = run();
+    near(l[0], 120.0);
+    near(r[599], 8.0 + quarters(599, 120.0));
+    near(l[600], 90.0);
+    near(r[600], 20.0);
+    near(r[999], 20.0 + quarters(399, 90.0));
+    // Not said again: it carries on.
+    let (l, r) = run();
+    near(l[0], 90.0);
+    near(r[0], 20.0 + quarters(400, 90.0));
+
+    // Stopped, it stays where it is.
+    processor.push_transport(
+        0,
+        &Transport {
+            playing: false,
+            ..at(90.0, 2.0)
+        },
+    );
+    let (l, r) = run();
+    near(l[999], -90.0);
+    near(r[999], 2.0);
+    near(run().1[0], 2.0);
+    assert_eq!(processor.dropped_events(), 0);
 }

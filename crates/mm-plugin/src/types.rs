@@ -92,6 +92,32 @@ pub enum PluginEvent {
         value: f64,
     },
     AllNotesOff,
+    /// The first of the three events [`Transport`] travels as; see
+    /// [`crate::PluginProcessor::push_transport`].
+    Tempo {
+        bpm: f64,
+        playing: bool,
+        numerator: u8,
+        denominator: u8,
+    },
+    /// The song position in quarter notes.
+    Beats(f64),
+    /// The song position in seconds; the last of the three.
+    Seconds(f64),
+}
+
+/// Where the song is, for plugins that keep time with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Transport {
+    pub playing: bool,
+    /// Quarter notes a minute.
+    pub tempo: f64,
+    /// The position in quarter notes, negative before the song's start.
+    pub beats: f64,
+    pub seconds: f64,
+    /// The time signature.
+    pub numerator: u8,
+    pub denominator: u8,
 }
 
 /// Whether the host process behind a plugin is usable.

@@ -7,6 +7,7 @@
 //! - [`LATE_ID`]: a delay that, like many lookahead plugins, only finds out its
 //!   latency while processing: it then asks for a callback, and from there for a
 //!   restart. The [`PARAM_DELAY`] parameter changes the delay the same way.
+//! - [`CLOCK_ID`]: writes the transport into its output.
 //! - [`PORTS_ID`]: one stereo input and [`PORT_COUNT`] stereo outputs, of which
 //!   the first carries the input, like a multi-output sampler.
 //!
@@ -21,6 +22,10 @@ pub const SINE_ID: &str = "org.music-machines.test.sine";
 pub const DELAY_ID: &str = "org.music-machines.test.delay";
 pub const LATE_ID: &str = "org.music-machines.test.late";
 pub const PORTS_ID: &str = "org.music-machines.test.ports";
+/// Writes the transport it is given into its output: the tempo over 1000 on the
+/// left, negative while stopped, and the song position in quarter notes over
+/// 1000 on the right. Silent without one.
+pub const CLOCK_ID: &str = "org.music-machines.test.clock";
 
 /// Gain: `0..=2`, default 1. The sine instrument's level has the same id.
 pub const PARAM_GAIN: u32 = 1;

@@ -9,10 +9,11 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use clap_sys::audio_buffer::clap_audio_buffer;
 use clap_sys::events::*;
+use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::process::{clap_process, CLAP_PROCESS_ERROR};
 
 use crate::shm::{self, Channel, Shm};
-use crate::types::PluginEvent;
+use crate::types::{PluginEvent, Transport};
 
 use super::instance::{mark_audio_thread, Instance};
 
@@ -107,6 +108,7 @@ pub(crate) fn start(
     instance: Arc<Instance>,
     shm: Arc<Shm>,
     max_block: usize,
+    sample_rate: f64,
 ) -> Result<AudioHandle> {
     let pending = Arc::new(Pending::default());
     let (ready_tx, ready) = std::sync::mpsc::channel();
@@ -123,7 +125,7 @@ pub(crate) fn start(
                     (*plugin).start_processing.is_none_or(|f| f(plugin))
                 };
                 if ready_tx.send(started).is_ok() && started {
-                    Runner::new(instance, shm, pending, max_block).run();
+                    Runner::new(instance, shm, pending, max_block, sample_rate).run();
                 }
             }
         })?;
@@ -144,6 +146,7 @@ fn raise_priority() {
 }
 
 enum Event {
+    Transport(clap_event_transport),
     Note(clap_event_note),
     Midi(clap_event_midi),
     Param(clap_event_param_value),
@@ -152,6 +155,7 @@ enum Event {
 impl Event {
     fn header(&self) -> *const clap_event_header {
         match self {
+            Event::Transport(e) => &e.header,
             Event::Note(e) => &e.header,
             Event::Midi(e) => &e.header,
             Event::Param(e) => &e.header,
@@ -180,6 +184,49 @@ fn param_event(time: u32, id: u32, value: f64) -> Event {
         key: -1,
         value,
     })
+}
+
+/// The song `frames` after `at`, if it is moving.
+fn advanced(at: Transport, frames: f64, sample_rate: f64) -> Transport {
+    if !at.playing {
+        return at;
+    }
+    let seconds = frames / sample_rate;
+    Transport {
+        beats: at.beats + seconds * at.tempo / 60.0,
+        seconds: at.seconds + seconds,
+        ..at
+    }
+}
+
+fn transport_event(time: u32, at: Transport) -> clap_event_transport {
+    let beats = |x: f64| (x * CLAP_BEATTIME_FACTOR as f64).round() as i64;
+    let mut flags = CLAP_TRANSPORT_HAS_TEMPO
+        | CLAP_TRANSPORT_HAS_BEATS_TIMELINE
+        | CLAP_TRANSPORT_HAS_SECONDS_TIMELINE
+        | CLAP_TRANSPORT_HAS_TIME_SIGNATURE;
+    if at.playing {
+        flags |= CLAP_TRANSPORT_IS_PLAYING;
+    }
+    // One time signature for the whole song, so bars count from its start.
+    let bar = f64::from(at.numerator.max(1)) * 4.0 / f64::from(at.denominator.max(1));
+    let number = (at.beats / bar).floor();
+    clap_event_transport {
+        header: header::<clap_event_transport>(time, CLAP_EVENT_TRANSPORT),
+        flags,
+        song_pos_beats: beats(at.beats),
+        song_pos_seconds: (at.seconds * CLAP_SECTIME_FACTOR as f64).round() as i64,
+        tempo: at.tempo,
+        tempo_inc: 0.0,
+        loop_start_beats: 0,
+        loop_end_beats: 0,
+        loop_start_seconds: 0,
+        loop_end_seconds: 0,
+        bar_start: beats(number * bar),
+        bar_number: number as i32,
+        tsig_num: u16::from(at.numerator),
+        tsig_denom: u16::from(at.denominator),
+    }
 }
 
 /// The buffers for one direction's ports.
@@ -250,6 +297,13 @@ struct Runner {
     l: Vec<f32>,
     r: Vec<f32>,
     steady_time: i64,
+    sample_rate: f64,
+    /// Where the song is at the next block's first frame, once it has been said.
+    carried: Option<Transport>,
+    /// The last said in this block, and at which frame of it.
+    said: Option<(u32, Transport)>,
+    /// What is being put together from its three events.
+    arriving: Option<Transport>,
 }
 
 impl Runner {
@@ -258,6 +312,7 @@ impl Runner {
         shm: Arc<Shm>,
         pending: Arc<Pending>,
         max_block: usize,
+        sample_rate: f64,
     ) -> Self {
         Self {
             inputs: Ports::new(&instance.inputs, max_block),
@@ -267,6 +322,10 @@ impl Runner {
             l: vec![0.0; max_block],
             r: vec![0.0; max_block],
             steady_time: 0,
+            sample_rate,
+            carried: None,
+            said: None,
+            arriving: None,
             instance,
             shm,
             pending,
@@ -360,10 +419,17 @@ impl Runner {
         self.outputs.clear(n);
         let input = input_events(&self.events);
         let output = output_events();
+        // What holds at this block's first frame: said for it, or carried over.
+        // Later changes are among the events.
+        let said = self.events.iter().find_map(|e| match e {
+            Event::Transport(t) if t.header.time == 0 => Some(*t),
+            _ => None,
+        });
+        let start = said.or_else(|| self.carried.map(|at| transport_event(0, at)));
         let process = clap_process {
             steady_time: self.steady_time,
             frames_count: n as u32,
-            transport: std::ptr::null(),
+            transport: start.as_ref().map_or(std::ptr::null(), |t| t),
             audio_inputs: self.inputs.buffers.as_ptr(),
             audio_outputs: self.outputs.buffers.as_mut_ptr(),
             audio_inputs_count: self.inputs.buffers.len() as u32,
@@ -380,6 +446,13 @@ impl Runner {
                 .map_or(CLAP_PROCESS_ERROR, |f| f(plugin, &process))
         };
         self.steady_time += n as i64;
+        // Carry the song on to the next block's first frame.
+        if let Some((time, at)) = self.said.take() {
+            let frames = (n as u32).saturating_sub(time);
+            self.carried = Some(advanced(at, f64::from(frames), self.sample_rate));
+        } else if let Some(at) = self.carried {
+            self.carried = Some(advanced(at, n as f64, self.sample_rate));
+        }
         if status == CLAP_PROCESS_ERROR {
             self.outputs.clear(n);
         }
@@ -475,6 +548,34 @@ impl Runner {
             } => self.note(time, false, channel, key, velocity),
             PluginEvent::Midi(data) => self.midi(time, data),
             PluginEvent::Param { id, value } => self.events.push(param_event(time, id, value)),
+            PluginEvent::Tempo {
+                bpm,
+                playing,
+                numerator,
+                denominator,
+            } => {
+                self.arriving = Some(Transport {
+                    playing,
+                    tempo: bpm,
+                    beats: 0.0,
+                    seconds: 0.0,
+                    numerator,
+                    denominator,
+                });
+            }
+            PluginEvent::Beats(beats) => {
+                if let Some(at) = &mut self.arriving {
+                    at.beats = beats;
+                }
+            }
+            PluginEvent::Seconds(seconds) => {
+                if let Some(mut at) = self.arriving.take() {
+                    at.seconds = seconds;
+                    self.said = Some((time, at));
+                    self.events
+                        .push(Event::Transport(transport_event(time, at)));
+                }
+            }
             PluginEvent::AllNotesOff => {
                 for channel in 0..16u8 {
                     let held = self.held[channel as usize];

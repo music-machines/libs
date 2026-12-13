@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::shm::{self, Channel, RawEvent, Shm};
-use crate::types::{ParamInfo, PluginEvent, PluginInfo, Status};
+use crate::types::{ParamInfo, PluginEvent, PluginInfo, Status, Transport};
 use crate::wire::{read_frame, write_frame, Request, Response};
 
 /// Longest plugin latency we delay the dry signal by.
@@ -316,6 +316,24 @@ impl PluginProcessor {
         if pushed != Some(true) {
             shared.dropped_events.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    /// Say where the song is, `offset` frames after the start of the next
+    /// block. The plugin is told this from that frame on and works out the
+    /// frames that follow from the tempo, until the next call. Queued in frame
+    /// order with the other events.
+    pub fn push_transport(&self, offset: usize, at: &Transport) {
+        self.push_event(
+            offset,
+            PluginEvent::Tempo {
+                bpm: at.tempo,
+                playing: at.playing,
+                numerator: at.numerator,
+                denominator: at.denominator,
+            },
+        );
+        self.push_event(offset, PluginEvent::Beats(at.beats));
+        self.push_event(offset, PluginEvent::Seconds(at.seconds));
     }
 
     /// Pass the dry signal, delayed by [`Self::latency`], while still feeding

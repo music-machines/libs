@@ -194,7 +194,12 @@ fn handle(
         let shm = Arc::new(Shm::open(&shm).context("opening shared memory")?);
         let instance = Arc::new(Instance::load(&path, &id, sample_rate, max_block)?);
         let mut info = instance.info.clone();
-        let audio = audio::start(instance.clone(), shm.clone(), max_block as usize)?;
+        let audio = audio::start(
+            instance.clone(),
+            shm.clone(),
+            max_block as usize,
+            sample_rate,
+        )?;
         let new = loaded.insert(Loaded {
             instance,
             audio,
