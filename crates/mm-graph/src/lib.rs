@@ -70,6 +70,11 @@ pub trait Node: Send {
     /// heard at the graph's output, for nodes that report on what they see,
     /// such as meters.
     fn set_downstream_latency(&mut self, _frames: usize) {}
+
+    /// Told before each block how many of its first frames are from before the
+    /// timeline starts, which only happens behind a delay: the position given
+    /// to [`Node::process_at`] is then 0, and belongs to the frame that many in.
+    fn set_preroll(&mut self, _frames: usize) {}
 }
 
 /// The longest path difference a delay line can be made for.
@@ -337,7 +342,9 @@ impl Compiled {
             }
             let node = &mut self.nodes[i];
             node.set_downstream_latency(total.saturating_sub(self.leaving[i]));
-            let at = position.saturating_sub(self.arrival[i] as u64);
+            let arrival = self.arrival[i] as u64;
+            let at = position.saturating_sub(arrival);
+            node.set_preroll(arrival.saturating_sub(position).min(frames as u64) as usize);
             node.process_at(at, &self.ins[i], &mut self.outs[i], frames);
         }
         self.latency.0.short.store(short, Ordering::Relaxed);

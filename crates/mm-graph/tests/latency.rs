@@ -55,7 +55,7 @@ impl Node for Delay {
 }
 
 /// Remembers the position it was last given.
-struct Positions(Arc<AtomicU64>);
+struct Positions(Arc<AtomicU64>, Arc<AtomicUsize>);
 
 impl Node for Positions {
     fn process(&mut self, _: &Buf, _: &mut Buf, _: usize) {}
@@ -64,6 +64,10 @@ impl Node for Positions {
         self.0.store(position, Ordering::Relaxed);
         out.l[..frames].copy_from_slice(&input.l[..frames]);
         out.r[..frames].copy_from_slice(&input.r[..frames]);
+    }
+
+    fn set_preroll(&mut self, frames: usize) {
+        self.1.store(frames, Ordering::Relaxed);
     }
 }
 
@@ -183,12 +187,17 @@ fn nodes_are_told_the_position_of_what_they_are_given() {
     let mut g = GraphBuilder::new();
     let source = g.add(Impulse { at: 0 });
     let delay = g.add(Delay::new(&length));
-    let after = g.add(Positions(seen.clone()));
+    let preroll = Arc::new(AtomicUsize::new(99));
+    let after = g.add(Positions(seen.clone(), preroll.clone()));
     g.connect(source, delay);
     g.connect(delay, after);
     let mut graph = g.compile(after, 64).unwrap();
     graph.process_at(1000, 64).unwrap();
     assert_eq!(seen.load(Ordering::Relaxed), 952);
+    assert_eq!(preroll.load(Ordering::Relaxed), 0);
+    graph.process_at(20, 64).unwrap();
+    assert_eq!(seen.load(Ordering::Relaxed), 0);
+    assert_eq!(preroll.load(Ordering::Relaxed), 28);
     graph.process_at(0, 64).unwrap();
     assert_eq!(seen.load(Ordering::Relaxed), 0, "never before the start");
 }
