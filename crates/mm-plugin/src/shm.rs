@@ -17,7 +17,7 @@ use memmap2::{MmapOptions, MmapRaw};
 use crate::types::PluginEvent;
 
 const MAGIC: u32 = 0x6d6d_706c;
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 
 pub(crate) const EVENT_CAPACITY: usize = 4096;
 
@@ -37,6 +37,10 @@ pub(crate) struct Header {
     pub ev_read: AtomicU64,
     /// Bumped and woken by the host after processing.
     pub done_bell: AtomicU32,
+    /// Frames of latency and of tail the plugin reports now. The host writes
+    /// them; both can change while the plugin runs.
+    pub latency: AtomicU32,
+    pub tail: AtomicU32,
 }
 
 #[repr(C)]

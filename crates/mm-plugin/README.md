@@ -38,7 +38,21 @@ Without the feature the engine side pulls in no plugin-loading code.
 plugin that crashes or hangs while loading is reported and skipped.
 `default_search_paths` covers `$CLAP_PATH`, `~/.clap` and the system folders.
 
-To try your installed plugins without an audio device, run `just clap`.
+To check installed plugins without an audio device or a window, run
+`just clap-check` (or `just clap-check path/to/folder`). Each one is loaded, has
+parameters set and read back, is played, and has its state restored into a second
+instance; `--only TEXT` narrows it by name or id.
+
+## Latency and tail
+
+Many plugins only learn their latency once they process. So before any audio has
+been sent (at load, and after a parameter or state change) the host runs a block
+of silence through the plugin, honours a restart if it asks for one, and resets
+it: `PluginInfo::latency` and `tail` are what will be heard. While audio is
+running, a restart request deactivates and activates the plugin, and
+`PluginProcessor::latency` and `tail` then give the new figures. Both are cheap
+to read from the audio thread. During the restart a live stream gets the dry
+signal for a moment.
 
 ## Realtime and offline
 
@@ -74,7 +88,9 @@ Drop the last clone off the audio thread.
   time you ask for `params`.
 - No transport or tempo is passed to plugins, and no modulation, note
   expression or sidechain inputs.
-- Audio is stereo: a mono port gets the average, and extra ports get silence.
+- Audio is stereo, on each plugin's first port: a mono port gets the average,
+  and further ports (side chains, separate outputs) get silence or are ignored.
 - The host asks for `SCHED_FIFO` and carries on without it if refused, which can
   show up as late blocks on a busy system. See `PluginProcessor::late_blocks`.
-- A plugin's request to restart (to change its latency, say) is ignored.
+- Restarts are at most one every 50 ms.
+- No host `timer-support`, `posix-fd-support` or `thread-pool`.

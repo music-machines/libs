@@ -1,9 +1,14 @@
-//! A CLAP file with three plugins, for headless tests of plugin hosting.
+//! A CLAP file with five plugins, for headless tests of plugin hosting.
 //!
 //! - [`GAIN_ID`]: a gain effect whose state is its gain. Setting the `Fault`
 //!   parameter makes it crash or hang.
 //! - [`SINE_ID`]: a sine instrument.
-//! - [`DELAY_ID`]: delays by [`DELAY_FRAMES`] and reports that latency.
+//! - [`DELAY_ID`]: delays by [`DELAY_FRAMES`] and reports that latency and tail.
+//! - [`LATE_ID`]: a delay that, like many lookahead plugins, only finds out its
+//!   latency while processing: it then asks for a callback, and from there for a
+//!   restart. The [`PARAM_DELAY`] parameter changes the delay the same way.
+//! - [`PORTS_ID`]: one stereo input and [`PORT_COUNT`] stereo outputs, of which
+//!   the first carries the input, like a multi-output sampler.
 //!
 //! A copy named `crash-on-scan.clap` or `hang-on-scan.clap` does that while being
 //! loaded. [`clap_file`] puts a copy where a test can load it.
@@ -14,13 +19,20 @@ mod plugin;
 pub const GAIN_ID: &str = "org.music-machines.test.gain";
 pub const SINE_ID: &str = "org.music-machines.test.sine";
 pub const DELAY_ID: &str = "org.music-machines.test.delay";
+pub const LATE_ID: &str = "org.music-machines.test.late";
+pub const PORTS_ID: &str = "org.music-machines.test.ports";
 
 /// Gain: `0..=2`, default 1. The sine instrument's level has the same id.
 pub const PARAM_GAIN: u32 = 1;
 /// Stepped: 1 aborts and 2 loops forever in `process`, 3 hangs saving state.
 pub const PARAM_FAULT: u32 = 2;
 
+/// Stepped, `1..=4096`, default [`DELAY_FRAMES`]: the delay of [`LATE_ID`].
+pub const PARAM_DELAY: u32 = 3;
+
 pub const DELAY_FRAMES: usize = 64;
+pub const MAX_DELAY_FRAMES: usize = 4096;
+pub const PORT_COUNT: u32 = 20;
 
 /// Whether `name` is the library with cargo's hash in it.
 fn is_hashed(name: &str) -> bool {

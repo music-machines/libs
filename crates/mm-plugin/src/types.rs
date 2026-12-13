@@ -46,6 +46,9 @@ pub struct PluginInfo {
     /// Frames of latency the plugin itself reports. `PluginProcessor::latency`
     /// adds what the process boundary costs.
     pub latency: u32,
+    /// Frames the plugin says it keeps sounding after its input stops, when it
+    /// was loaded. `u32::MAX` means for ever.
+    pub tail: u32,
     pub has_state: bool,
 }
 

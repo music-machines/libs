@@ -10,7 +10,10 @@ use mm_plugin::{
     find_plugin_files, scan_files, Config, Plugin, PluginEffect, PluginEvent, PluginInstrument,
     Status,
 };
-use mm_plugin_test::{DELAY_FRAMES, DELAY_ID, GAIN_ID, PARAM_FAULT, PARAM_GAIN, SINE_ID};
+use mm_plugin_test::{
+    DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN, PORTS_ID,
+    SINE_ID,
+};
 
 #[test]
 fn scanning_survives_bad_files() {
@@ -29,7 +32,7 @@ fn scanning_survives_bad_files() {
         .iter()
         .map(|p| p.descriptor.id.as_str())
         .collect();
-    assert_eq!(ids, [GAIN_ID, SINE_ID, DELAY_ID]);
+    assert_eq!(ids, [GAIN_ID, SINE_ID, DELAY_ID, LATE_ID, PORTS_ID]);
     assert!(report.plugins[1].descriptor.is_instrument());
     assert!(!report.plugins[0].descriptor.is_instrument());
     assert_eq!(report.failures.len(), 3, "{:?}", report.failures);
@@ -297,4 +300,60 @@ fn dropping_the_plugin_stops_it() {
         !std::path::Path::new(&format!("/proc/{pid}")).exists() || cfg!(not(target_os = "linux"))
     );
     pump_until(&processor, |out| all(out, 0.5));
+}
+
+/// Run an impulse through an offline plugin and say how late it comes out.
+fn measured_delay(processor: &mm_plugin::PluginProcessor) -> usize {
+    let flush = vec![0.0; 8192];
+    let mut input = flush.clone();
+    let (mut l, mut r) = (flush.clone(), flush.clone());
+    processor.process(&flush, &flush, &mut l, &mut r);
+    input[0] = 1.0;
+    processor.process(&input, &input, &mut l, &mut r);
+    l.iter().position(|&s| s == 1.0).expect("the impulse")
+}
+
+#[test]
+fn a_latency_found_while_processing_is_known_after_loading() {
+    let fixture = Fixture::new("late-load");
+    let plugin = fixture.load(LATE_ID, &Config::offline(RATE, BLOCK));
+    assert_eq!(plugin.info().latency as usize, DELAY_FRAMES);
+    assert_eq!(plugin.info().tail as usize, DELAY_FRAMES);
+    assert_eq!(plugin.latency(), DELAY_FRAMES);
+    assert_eq!(measured_delay(&plugin.processor()), DELAY_FRAMES);
+}
+
+#[test]
+fn restoring_state_before_processing_updates_the_latency() {
+    let fixture = Fixture::new("late-state");
+    let config = Config::offline(RATE, BLOCK);
+    let first = fixture.load(LATE_ID, &config);
+    first.set_param(PARAM_DELAY, 300.0).unwrap();
+    assert_eq!(first.latency(), 300);
+    let second = fixture.load(LATE_ID, &config);
+    second.load_state(&first.save_state().unwrap()).unwrap();
+    assert_eq!(second.latency(), 300);
+    assert_eq!(measured_delay(&second.processor()), 300);
+}
+
+#[test]
+fn a_latency_change_while_running_restarts_the_plugin() {
+    let fixture = Fixture::new("late-running");
+    let plugin = fixture.load(LATE_ID, &Config::realtime(RATE, BLOCK));
+    let processor = plugin.processor();
+    assert_eq!(processor.latency(), BLOCK + DELAY_FRAMES);
+    block(&processor, 0.5);
+    plugin.set_param(PARAM_DELAY, 1000.0).unwrap();
+    pump_until(&processor, |_| processor.latency() == BLOCK + 1000);
+    assert_eq!(processor.tail(), 1000);
+    // It is processing again, not just passing the dry signal.
+    pump_until(&processor, |out| all(out, 0.5));
+    assert_eq!(processor.status(), Status::Running);
+}
+
+#[test]
+fn a_plugin_with_many_output_ports_plays_its_main_one() {
+    let fixture = Fixture::new("ports");
+    let plugin = fixture.load(PORTS_ID, &Config::offline(RATE, BLOCK));
+    assert!(all(&block(&plugin.processor(), 0.25), 0.25));
 }

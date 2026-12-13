@@ -123,7 +123,6 @@ struct Shared {
     max_block: usize,
     /// Frames of delay added by crossing processes.
     pipeline: usize,
-    plugin_latency: usize,
     offline: Option<Duration>,
 }
 
@@ -139,6 +138,12 @@ impl Shared {
             HUNG => Status::Hung,
             _ => Status::Stopped,
         }
+    }
+
+    /// What the plugin reports now.
+    fn plugin_latency(&self) -> usize {
+        let frames = self.shm.header().latency.load(Ordering::Acquire);
+        frames.min(MAX_PLUGIN_LATENCY) as usize
     }
 
     /// Leave `Running`. The first reason wins.
@@ -223,7 +228,9 @@ impl Shared {
                 self.shm.read(Channel::OutR, from, &mut out_r[silent..]);
             }
         } else {
-            let delay = (self.pipeline + self.plugin_latency) as u64;
+            // A plugin that lengthens its latency further than the ring holds
+            // gets a dry signal that is early.
+            let delay = (self.pipeline + self.plugin_latency()).min(mask + 1 - n) as u64;
             for i in 0..n {
                 let (l, r) = match (start + i as u64).checked_sub(delay) {
                     Some(k) => (
@@ -320,7 +327,14 @@ impl PluginProcessor {
     /// Total frames of delay from input to output: the process boundary plus
     /// what the plugin reports.
     pub fn latency(&self) -> usize {
-        self.shared.pipeline + self.shared.plugin_latency
+        self.shared.pipeline + self.shared.plugin_latency()
+    }
+
+    /// Frames the plugin says it goes on sounding after its input stops;
+    /// `u32::MAX` means for ever. Real-time safe, as is [`Self::latency`];
+    /// both can change while the plugin runs.
+    pub fn tail(&self) -> u32 {
+        self.shared.shm.header().tail.load(Ordering::Acquire)
     }
 
     pub fn status(&self) -> Status {
@@ -474,7 +488,10 @@ impl Plugin {
         let (process, control, info): (Arc<Process>, Control, PluginInfo) = loaded?;
 
         let plugin_latency = info.latency.min(MAX_PLUGIN_LATENCY) as usize;
-        let dry = (pipeline + plugin_latency + config.max_block).next_power_of_two();
+        // Room for the latency to grow while running.
+        let dry = (pipeline + plugin_latency + config.max_block)
+            .max(1 << 16)
+            .next_power_of_two();
         let shared = Arc::new(Shared {
             shm,
             status: AtomicU8::new(RUNNING),
@@ -489,7 +506,6 @@ impl Plugin {
             }),
             max_block: config.max_block,
             pipeline,
-            plugin_latency,
             offline,
         });
         let pid = lock(&process.child).id();

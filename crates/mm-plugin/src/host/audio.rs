@@ -2,7 +2,7 @@
 //! them through the plugin.
 
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -22,7 +22,21 @@ struct Pending {
     queue: Mutex<Vec<(u32, f64)>>,
     requested: AtomicU64,
     applied: AtomicU64,
+    /// One of the states below, moved on by both threads.
+    control: AtomicU32,
 }
+
+const RUN: u32 = 0;
+/// The main thread wants processing stopped.
+const PAUSE: u32 = 1;
+/// The audio thread has stopped it and waits.
+const PAUSED: u32 = 2;
+/// The main thread wants a block of silence run through the plugin.
+const PRIME: u32 = 3;
+const PRIMED: u32 = 4;
+
+/// Frames of silence run to let a plugin settle its latency.
+const PRIME_FRAMES: usize = 1024;
 
 pub(crate) struct AudioHandle {
     pending: Arc<Pending>,
@@ -30,6 +44,45 @@ pub(crate) struct AudioHandle {
 }
 
 impl AudioHandle {
+    /// Ask the audio thread for `request` and wait until it answers `reply`.
+    fn ask(&self, request: u32, reply: u32) -> Result<()> {
+        self.pending.control.store(request, Ordering::Release);
+        shm::wake(&self.shm.header().doorbell);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        while self.pending.control.load(Ordering::Acquire) != reply {
+            if Instant::now() > deadline {
+                bail!("the plugin's audio thread is not responding");
+            }
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        Ok(())
+    }
+
+    fn resume(&self) {
+        self.pending.control.store(RUN, Ordering::Release);
+        shm::wake(&self.shm.header().doorbell);
+    }
+
+    /// Whether the engine has yet to send any audio.
+    pub fn unused(&self) -> bool {
+        self.shm.header().written.load(Ordering::Acquire) == 0
+    }
+
+    /// Stop processing, run `f` on this thread, and start again.
+    pub fn while_stopped<R>(&self, f: impl FnOnce() -> Result<R>) -> Result<R> {
+        self.ask(PAUSE, PAUSED)?;
+        let result = f()?;
+        self.resume();
+        Ok(result)
+    }
+
+    /// Run a block of silence through the plugin, then reset it.
+    pub fn prime(&self) -> Result<()> {
+        self.ask(PRIME, PRIMED)?;
+        self.resume();
+        Ok(())
+    }
+
     /// Hand a parameter change to the audio thread and wait for it to arrive.
     pub fn set_param(&self, id: u32, value: f64) -> Result<()> {
         let ticket = {
@@ -50,8 +103,11 @@ impl AudioHandle {
 }
 
 /// Start processing on a new thread. Returns once the plugin has started.
-pub(crate) fn start(instance: Arc<Instance>, shm: Shm, max_block: usize) -> Result<AudioHandle> {
-    let shm = Arc::new(shm);
+pub(crate) fn start(
+    instance: Arc<Instance>,
+    shm: Arc<Shm>,
+    max_block: usize,
+) -> Result<AudioHandle> {
     let pending = Arc::new(Pending::default());
     let (ready_tx, ready) = std::sync::mpsc::channel();
     std::thread::Builder::new()
@@ -221,8 +277,38 @@ impl Runner {
     fn run(mut self) {
         let shm = self.shm.clone();
         let header = shm.header();
+        let mut stopped = false;
         loop {
             let seen = header.doorbell.load(Ordering::Acquire);
+            match self.pending.control.load(Ordering::Acquire) {
+                PAUSE => {
+                    self.stop_processing();
+                    stopped = true;
+                    self.pending.control.store(PAUSED, Ordering::Release);
+                    continue;
+                }
+                PAUSED => {
+                    shm::wait(&header.doorbell, seen, Duration::from_millis(1));
+                    continue;
+                }
+                PRIME => {
+                    self.prime();
+                    self.pending.control.store(PRIMED, Ordering::Release);
+                    continue;
+                }
+                _ => {}
+            }
+            if stopped {
+                // SAFETY: active again, on the audio thread. A plugin that
+                // refuses now reports it through `process`.
+                unsafe {
+                    let plugin = self.instance.raw();
+                    if let Some(start) = (*plugin).start_processing {
+                        start(plugin);
+                    }
+                }
+                stopped = false;
+            }
             let done = header.done.load(Ordering::Relaxed);
             let written = header.written.load(Ordering::Acquire);
             if written > done {
@@ -237,6 +323,65 @@ impl Runner {
                 continue;
             }
             shm::wait(&header.doorbell, seen, Duration::from_millis(10));
+        }
+    }
+
+    fn stop_processing(&self) {
+        let plugin = self.instance.raw();
+        // SAFETY: started, on the audio thread.
+        unsafe {
+            if let Some(stop) = (*plugin).stop_processing {
+                stop(plugin);
+            }
+        }
+    }
+
+    /// A block of silence that the engine never hears, then a reset so that
+    /// nothing of it is left.
+    fn prime(&mut self) {
+        let n = PRIME_FRAMES.min(self.max_block);
+        self.events.clear();
+        let ticket = self.take_pending();
+        self.inputs.clear(n);
+        self.process(n);
+        self.acknowledge(ticket);
+        let plugin = self.instance.raw();
+        // SAFETY: active, on the audio thread.
+        unsafe {
+            if let Some(reset) = (*plugin).reset {
+                reset(plugin);
+            }
+        }
+    }
+
+    /// Run the plugin over the first `n` frames of the input buffers with the
+    /// queued events.
+    fn process(&mut self, n: usize) {
+        self.outputs.clear(n);
+        let input = input_events(&self.events);
+        let output = output_events();
+        let process = clap_process {
+            steady_time: self.steady_time,
+            frames_count: n as u32,
+            transport: std::ptr::null(),
+            audio_inputs: self.inputs.buffers.as_ptr(),
+            audio_outputs: self.outputs.buffers.as_mut_ptr(),
+            audio_inputs_count: self.inputs.buffers.len() as u32,
+            audio_outputs_count: self.outputs.buffers.len() as u32,
+            in_events: &input,
+            out_events: &output,
+        };
+        let plugin = self.instance.raw();
+        // SAFETY: active and started, on the audio thread; every pointer in
+        // `process` is valid for `n` frames for the duration of the call.
+        let status = unsafe {
+            (*plugin)
+                .process
+                .map_or(CLAP_PROCESS_ERROR, |f| f(plugin, &process))
+        };
+        self.steady_time += n as i64;
+        if status == CLAP_PROCESS_ERROR {
+            self.outputs.clear(n);
         }
     }
 
@@ -360,7 +505,6 @@ impl Runner {
         self.shm.read(Channel::InL, start, &mut self.l[..n]);
         self.shm.read(Channel::InR, start, &mut self.r[..n]);
         self.inputs.clear(n);
-        self.outputs.clear(n);
         let mono = self.instance.inputs.first() == Some(&1);
         if let Some(left) = self.inputs.main(0, n) {
             if mono {
@@ -375,32 +519,8 @@ impl Runner {
             right.copy_from_slice(&self.r[..n]);
         }
 
-        let input = input_events(&self.events);
-        let output = output_events();
-        let process = clap_process {
-            steady_time: self.steady_time,
-            frames_count: n as u32,
-            transport: std::ptr::null(),
-            audio_inputs: self.inputs.buffers.as_ptr(),
-            audio_outputs: self.outputs.buffers.as_mut_ptr(),
-            audio_inputs_count: self.inputs.buffers.len() as u32,
-            audio_outputs_count: self.outputs.buffers.len() as u32,
-            in_events: &input,
-            out_events: &output,
-        };
-        let plugin = self.instance.raw();
-        // SAFETY: active and started, on the audio thread; every pointer in
-        // `process` is valid for `n` frames for the duration of the call.
-        let status = unsafe {
-            (*plugin)
-                .process
-                .map_or(CLAP_PROCESS_ERROR, |f| f(plugin, &process))
-        };
-        self.steady_time += n as i64;
+        self.process(n);
         self.acknowledge(ticket);
-        if status == CLAP_PROCESS_ERROR {
-            self.outputs.clear(n);
-        }
 
         self.l[..n].fill(0.0);
         if let Some(left) = self.outputs.main(0, n) {

@@ -13,9 +13,10 @@ use std::io::Write;
 use std::os::fd::FromRawFd;
 use std::path::Path;
 use std::process::ExitCode;
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
 
@@ -83,6 +84,56 @@ fn scan(path: &Path) -> Result<()> {
 struct Loaded {
     instance: Arc<Instance>,
     audio: AudioHandle,
+    shm: Arc<Shm>,
+    restarted: Instant,
+}
+
+/// A plugin that asks to restart again and again is not restarted more often.
+const RESTART_INTERVAL: Duration = Duration::from_millis(50);
+
+impl Loaded {
+    /// Do what the plugin asked for: its callback, then a restart, then new
+    /// latency and tail figures for the engine.
+    fn attend(&mut self) -> Result<()> {
+        self.instance.run_main_thread_callback();
+        if self.restarted.elapsed() >= RESTART_INTERVAL && self.instance.take_restart_request() {
+            self.audio.while_stopped(|| self.instance.reactivate())?;
+            self.restarted = Instant::now();
+            self.publish();
+        }
+        if self.instance.take_timing_change() {
+            self.publish();
+        }
+        Ok(())
+    }
+
+    fn publish(&self) {
+        let header = self.shm.header();
+        header
+            .latency
+            .store(self.instance.latency(), Ordering::Release);
+        header.tail.store(self.instance.tail(), Ordering::Release);
+    }
+
+    /// Before any audio has been sent, run silence through the plugin until it
+    /// stops asking for restarts, so that the latency and tail the engine
+    /// reads are the ones it will hear.
+    fn settle(&mut self) -> Result<()> {
+        if !self.audio.unused() {
+            return Ok(());
+        }
+        for _ in 0..3 {
+            self.audio.prime()?;
+            self.instance.run_main_thread_callback();
+            if !self.instance.take_restart_request() {
+                break;
+            }
+            self.audio.while_stopped(|| self.instance.reactivate())?;
+        }
+        self.instance.take_timing_change();
+        self.publish();
+        Ok(())
+    }
 }
 
 fn serve() -> Result<()> {
@@ -116,8 +167,9 @@ fn serve() -> Result<()> {
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => exit_now(),
         }
-        if let Some(loaded) = &loaded {
-            loaded.instance.run_main_thread_callback();
+        if let Some(loaded) = &mut loaded {
+            // A plugin that will not come back from a restart is no use.
+            loaded.attend()?;
         }
     }
 }
@@ -139,11 +191,19 @@ fn handle(
         if loaded.is_some() {
             bail!("already loaded");
         }
-        let shm = Shm::open(&shm).context("opening shared memory")?;
+        let shm = Arc::new(Shm::open(&shm).context("opening shared memory")?);
         let instance = Arc::new(Instance::load(&path, &id, sample_rate, max_block)?);
-        let info = instance.info.clone();
-        let audio = audio::start(instance.clone(), shm, max_block as usize)?;
-        *loaded = Some(Loaded { instance, audio });
+        let mut info = instance.info.clone();
+        let audio = audio::start(instance.clone(), shm.clone(), max_block as usize)?;
+        let new = loaded.insert(Loaded {
+            instance,
+            audio,
+            shm,
+            restarted: Instant::now(),
+        });
+        new.settle()?;
+        info.latency = new.instance.latency();
+        info.tail = new.instance.tail();
         return ok(Response::Loaded(info));
     }
     let Some(loaded) = loaded else {
@@ -154,11 +214,13 @@ fn handle(
         Request::Params => ok(Response::Params(loaded.instance.params())),
         Request::SetParam { id, value } => {
             loaded.audio.set_param(id, value)?;
+            loaded.settle()?;
             ok(Response::Ok)
         }
         Request::SaveState => Ok((Response::Ok, loaded.instance.save_state()?)),
         Request::LoadState => {
             loaded.instance.load_state(&blob)?;
+            loaded.settle()?;
             ok(Response::Ok)
         }
         Request::Latency => ok(Response::Latency(loaded.instance.latency())),

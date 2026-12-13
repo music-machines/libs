@@ -23,6 +23,7 @@ use clap_sys::ext::params::{
     CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED,
 };
 use clap_sys::ext::state::{clap_host_state, clap_plugin_state, CLAP_EXT_STATE};
+use clap_sys::ext::tail::{clap_host_tail, clap_plugin_tail, CLAP_EXT_TAIL};
 use clap_sys::ext::thread_check::{clap_host_thread_check, CLAP_EXT_THREAD_CHECK};
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
 use clap_sys::host::clap_host;
@@ -33,7 +34,8 @@ use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
 use crate::types::{ParamInfo, PluginDescriptor, PluginInfo};
 
-const MAX_PORTS: u32 = 16;
+/// Multi-output samplers and mixers have dozens of ports.
+const MAX_PORTS: u32 = 128;
 const MAX_CHANNELS: u32 = 32;
 const MAX_PARAMS: u32 = 10_000;
 const MAX_STATE: usize = 128 << 20;
@@ -53,6 +55,11 @@ pub(crate) fn mark_audio_thread() {
 
 /// Set by the plugin through `request_callback`.
 static CALLBACK_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Set through `request_restart`: deactivate and activate again, which is the
+/// only way CLAP lets a running plugin change its latency.
+static RESTART_REQUESTED: AtomicBool = AtomicBool::new(false);
+/// Set when the latency or tail should be read again.
+static TIMING_CHANGED: AtomicBool = AtomicBool::new(false);
 
 fn text(ptr: *const c_char) -> String {
     if ptr.is_null() {
@@ -167,6 +174,9 @@ pub(crate) struct Instance {
     params: *const clap_plugin_params,
     state: *const clap_plugin_state,
     latency: *const clap_plugin_latency,
+    tail: *const clap_plugin_tail,
+    sample_rate: f64,
+    max_block: u32,
     pub inputs: Vec<u32>,
     pub outputs: Vec<u32>,
     pub notes: Dialects,
@@ -196,7 +206,7 @@ impl Instance {
             url: c"https://github.com/music-machines".as_ptr(),
             version: c"0.0.1".as_ptr(),
             get_extension: Some(host_get_extension),
-            request_restart: Some(host_noop),
+            request_restart: Some(host_request_restart),
             request_process: Some(host_noop),
             request_callback: Some(host_request_callback),
         });
@@ -225,26 +235,26 @@ impl Instance {
         let params: *const clap_plugin_params = extension(CLAP_EXT_PARAMS).cast();
         let state: *const clap_plugin_state = extension(CLAP_EXT_STATE).cast();
         let latency: *const clap_plugin_latency = extension(CLAP_EXT_LATENCY).cast();
+        let tail: *const clap_plugin_tail = extension(CLAP_EXT_TAIL).cast();
         let inputs = audio_ports(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), true)?;
         let outputs = audio_ports(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), false)?;
         let notes = note_dialects(plugin, extension(CLAP_EXT_NOTE_PORTS).cast());
 
-        let activate = p.activate.context("plugin has no activate")?;
-        // SAFETY: initialised and inactive, on the main thread.
-        if !unsafe { activate(plugin, sample_rate, 1, max_block) } {
-            bail!("the plugin refused to activate at {sample_rate} Hz");
-        }
         let mut instance = Self {
             plugin,
             params,
             state,
             latency,
+            tail,
+            sample_rate,
+            max_block,
             info: PluginInfo {
                 name,
                 audio_inputs: inputs.first().copied().unwrap_or(0),
                 audio_outputs: outputs.first().copied().unwrap_or(0),
                 note_input: notes.clap || notes.midi,
                 latency: 0,
+                tail: 0,
                 has_state: !state.is_null(),
             },
             inputs,
@@ -252,8 +262,55 @@ impl Instance {
             notes,
             _host: host,
         };
+        instance.activate()?;
         instance.info.latency = instance.latency();
+        instance.info.tail = instance.tail();
         Ok(instance)
+    }
+
+    /// Activate the inactive plugin, on the main thread.
+    fn activate(&self) -> Result<()> {
+        // SAFETY: a live plugin.
+        let activate = unsafe { (*self.plugin).activate }.context("plugin has no activate")?;
+        // SAFETY: initialised and inactive, on the main thread.
+        if !unsafe { activate(self.plugin, self.sample_rate, 1, self.max_block) } {
+            bail!("the plugin refused to activate at {} Hz", self.sample_rate);
+        }
+        Ok(())
+    }
+
+    /// Deactivate and activate again. The caller has stopped processing.
+    pub fn reactivate(&self) -> Result<()> {
+        // SAFETY: active and not processing, on the main thread.
+        unsafe {
+            if let Some(deactivate) = (*self.plugin).deactivate {
+                deactivate(self.plugin);
+            }
+        }
+        self.activate()
+    }
+
+    /// Frames of tail; `u32::MAX` for one that never ends.
+    pub fn tail(&self) -> u32 {
+        // SAFETY: null or the plugin's extension.
+        match unsafe { self.tail.as_ref() }.and_then(|t| t.get) {
+            // SAFETY: the plugin is active.
+            Some(get) => match unsafe { get(self.plugin) } {
+                frames if frames >= i32::MAX as u32 => u32::MAX,
+                frames => frames,
+            },
+            None => 0,
+        }
+    }
+
+    /// Whether the plugin has asked for a restart since the last call.
+    pub fn take_restart_request(&self) -> bool {
+        RESTART_REQUESTED.swap(false, Ordering::AcqRel)
+    }
+
+    /// Whether the plugin has said its latency or tail changed.
+    pub fn take_timing_change(&self) -> bool {
+        TIMING_CHANGED.swap(false, Ordering::AcqRel)
     }
 
     pub fn raw(&self) -> *const clap_plugin {
@@ -477,7 +534,10 @@ static THREAD_CHECK: clap_host_thread_check = clap_host_thread_check {
     is_audio_thread: Some(host_is_audio_thread),
 };
 static HOST_LATENCY: clap_host_latency = clap_host_latency {
-    changed: Some(host_noop),
+    changed: Some(host_timing_changed),
+};
+static HOST_TAIL: clap_host_tail = clap_host_tail {
+    changed: Some(host_timing_changed),
 };
 static HOST_PARAMS: clap_host_params = clap_host_params {
     rescan: Some(host_rescan),
@@ -500,6 +560,8 @@ unsafe extern "C" fn host_get_extension(_: *const clap_host, id: *const c_char) 
         (&THREAD_CHECK as *const clap_host_thread_check).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&HOST_LATENCY as *const clap_host_latency).cast()
+    } else if id == CLAP_EXT_TAIL {
+        (&HOST_TAIL as *const clap_host_tail).cast()
     } else if id == CLAP_EXT_PARAMS {
         (&HOST_PARAMS as *const clap_host_params).cast()
     } else if id == CLAP_EXT_STATE {
@@ -513,6 +575,14 @@ unsafe extern "C" fn host_noop(_: *const clap_host) {}
 
 unsafe extern "C" fn host_request_callback(_: *const clap_host) {
     CALLBACK_REQUESTED.store(true, Ordering::Release);
+}
+
+unsafe extern "C" fn host_request_restart(_: *const clap_host) {
+    RESTART_REQUESTED.store(true, Ordering::Release);
+}
+
+unsafe extern "C" fn host_timing_changed(_: *const clap_host) {
+    TIMING_CHANGED.store(true, Ordering::Release);
 }
 
 unsafe extern "C" fn host_rescan(_: *const clap_host, _: clap_param_rescan_flags) {}

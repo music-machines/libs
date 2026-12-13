@@ -8,6 +8,7 @@ use clap_sys::ext::latency::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
 use clap_sys::ext::state::*;
+use clap_sys::ext::tail::*;
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::host::clap_host;
 use clap_sys::id::{clap_id, CLAP_INVALID_ID};
@@ -16,13 +17,15 @@ use clap_sys::process::*;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
-use crate::{DELAY_FRAMES, PARAM_FAULT, PARAM_GAIN};
+use crate::{DELAY_FRAMES, MAX_DELAY_FRAMES, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN, PORT_COUNT};
 
 #[derive(Clone, Copy, PartialEq)]
 enum Kind {
     Gain,
     Sine,
     Delay,
+    Late,
+    Ports,
 }
 
 struct Features([*const c_char; 2]);
@@ -51,7 +54,7 @@ const fn descriptor(
     }
 }
 
-static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 3] = [
+static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 5] = [
     (
         Kind::Gain,
         descriptor(c"org.music-machines.test.gain", c"Test Gain", &EFFECT),
@@ -63,6 +66,14 @@ static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 3] = [
     (
         Kind::Delay,
         descriptor(c"org.music-machines.test.delay", c"Test Delay", &EFFECT),
+    ),
+    (
+        Kind::Late,
+        descriptor(c"org.music-machines.test.late", c"Test Late", &EFFECT),
+    ),
+    (
+        Kind::Ports,
+        descriptor(c"org.music-machines.test.ports", c"Test Ports", &EFFECT),
     ),
 ];
 
@@ -81,6 +92,13 @@ struct State {
     voices: Vec<Voice>,
     delay: Vec<[f32; 2]>,
     at: usize,
+    host: *const clap_host,
+    /// For [`Kind::Late`]: the delay asked for, the delay in effect since the
+    /// last activation, and whether a restart has been asked for.
+    wanted: usize,
+    length: usize,
+    processed: bool,
+    asked: bool,
 }
 
 /// The state of the plugin behind `plugin`.
@@ -108,7 +126,27 @@ unsafe extern "C" fn destroy(plugin: *const clap_plugin) {
 
 unsafe extern "C" fn activate(plugin: *const clap_plugin, rate: f64, _: u32, _: u32) -> bool {
     // SAFETY: main thread, inactive.
-    unsafe { state(plugin) }.sample_rate = rate as f32;
+    let s = unsafe { state(plugin) };
+    s.sample_rate = rate as f32;
+    if s.kind == Kind::Late && s.processed {
+        s.length = s.wanted;
+        s.asked = false;
+        s.delay.fill([0.0; 2]);
+        s.at = 0;
+        // SAFETY: the host outlives the plugin, and latency may change here.
+        unsafe {
+            let ext = (*s.host).get_extension.map_or(std::ptr::null(), |get| {
+                get(s.host, CLAP_EXT_LATENCY.as_ptr())
+            });
+            if let Some(changed) = ext
+                .cast::<clap_host_latency>()
+                .as_ref()
+                .and_then(|l| l.changed)
+            {
+                changed(s.host);
+            }
+        }
+    }
     true
 }
 
@@ -117,8 +155,23 @@ unsafe extern "C" fn start_processing(_: *const clap_plugin) -> bool {
     true
 }
 unsafe extern "C" fn stop_processing(_: *const clap_plugin) {}
-unsafe extern "C" fn reset(_: *const clap_plugin) {}
-unsafe extern "C" fn on_main_thread(_: *const clap_plugin) {}
+unsafe extern "C" fn reset(plugin: *const clap_plugin) {
+    // SAFETY: a plugin from `create`, on the audio thread.
+    let s = unsafe { state(plugin) };
+    s.delay.fill([0.0; 2]);
+    s.at = 0;
+}
+unsafe extern "C" fn on_main_thread(plugin: *const clap_plugin) {
+    // SAFETY: a plugin from `create`; the host outlives it.
+    unsafe {
+        let s = state(plugin);
+        if s.asked {
+            if let Some(restart) = (*s.host).request_restart {
+                restart(s.host);
+            }
+        }
+    }
+}
 
 /// Abort on purpose, without leaving a core dump on the machine running tests.
 fn crash() -> ! {
@@ -144,6 +197,9 @@ fn apply(s: &mut State, event: *const clap_event_header) {
                 let e = &*event.cast::<clap_event_param_value>();
                 match e.param_id {
                     PARAM_GAIN => s.gain = e.value,
+                    PARAM_DELAY => {
+                        s.wanted = (e.value.round() as usize).clamp(1, MAX_DELAY_FRAMES);
+                    }
                     PARAM_FAULT => {
                         s.fault = e.value;
                         if e.value == 1.0 {
@@ -196,6 +252,7 @@ unsafe extern "C" fn process(
             )
         });
         let mut next = 0;
+        s.processed = true;
         for i in 0..n {
             while next < count {
                 let e = event(next);
@@ -213,6 +270,12 @@ unsafe extern "C" fn process(
                     s.at = (s.at + 1) % DELAY_FRAMES;
                     (out[0], out[1])
                 }
+                (Kind::Late, Some((l, r))) if s.length > 0 => {
+                    let out = std::mem::replace(&mut s.delay[s.at], [l[i], r[i]]);
+                    s.at = (s.at + 1) % s.length;
+                    (out[0], out[1])
+                }
+                (Kind::Late | Kind::Ports, Some((l, r))) => (l[i] * gain, r[i] * gain),
                 _ => {
                     let mut sum = 0.0;
                     for v in s.voices.iter_mut().filter(|v| v.on) {
@@ -223,26 +286,40 @@ unsafe extern "C" fn process(
                 }
             };
         }
+        if s.kind == Kind::Late && s.wanted != s.length && !s.asked {
+            s.asked = true;
+            if let Some(callback) = (*s.host).request_callback {
+                callback(s.host);
+            }
+        }
         CLAP_PROCESS_CONTINUE
     }
 }
 
 unsafe extern "C" fn audio_port_count(plugin: *const clap_plugin, input: bool) -> u32 {
     // SAFETY: a plugin from `create`.
-    u32::from(!(input && unsafe { state(plugin) }.kind == Kind::Sine))
+    match (unsafe { state(plugin) }.kind, input) {
+        (Kind::Sine, true) => 0,
+        (Kind::Ports, false) => PORT_COUNT,
+        _ => 1,
+    }
 }
 
 unsafe extern "C" fn audio_port_get(
     _: *const clap_plugin,
-    _: u32,
+    index: u32,
     _: bool,
     info: *mut clap_audio_port_info,
 ) -> bool {
     // SAFETY: the host's out-parameter.
     unsafe {
         let info = &mut *info;
-        info.id = 0;
-        info.flags = CLAP_AUDIO_PORT_IS_MAIN;
+        info.id = index;
+        info.flags = if index == 0 {
+            CLAP_AUDIO_PORT_IS_MAIN
+        } else {
+            0
+        };
         info.channel_count = 2;
         info.port_type = CLAP_PORT_STEREO.as_ptr();
         info.in_place_pair = CLAP_INVALID_ID;
@@ -282,25 +359,35 @@ unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
     match unsafe { state(plugin) }.kind {
         Kind::Gain => 2,
         Kind::Sine => 1,
-        Kind::Delay => 0,
+        Kind::Late => 1,
+        Kind::Delay | Kind::Ports => 0,
     }
 }
 
 unsafe extern "C" fn param_info(
-    _: *const clap_plugin,
+    plugin: *const clap_plugin,
     index: u32,
     info: *mut clap_param_info,
 ) -> bool {
     // SAFETY: the host's out-parameter.
     let info = unsafe { &mut *info };
+    // SAFETY: a plugin from `create`.
+    let late = unsafe { state(plugin) }.kind == Kind::Late;
     let (id, name, max, default, flags) = match index {
+        0 if late => (
+            PARAM_DELAY,
+            "Delay",
+            MAX_DELAY_FRAMES as f64,
+            DELAY_FRAMES as f64,
+            CLAP_PARAM_IS_STEPPED | CLAP_PARAM_IS_AUTOMATABLE,
+        ),
         0 => (PARAM_GAIN, "Gain", 2.0, 1.0, CLAP_PARAM_IS_AUTOMATABLE),
         1 => (PARAM_FAULT, "Fault", 3.0, 0.0, CLAP_PARAM_IS_STEPPED),
         _ => return false,
     };
     info.id = id;
     copy_name(&mut info.name, name);
-    info.min_value = 0.0;
+    info.min_value = if late { 1.0 } else { 0.0 };
     info.max_value = max;
     info.default_value = default;
     info.flags = flags;
@@ -314,6 +401,7 @@ unsafe extern "C" fn param_value(plugin: *const clap_plugin, id: clap_id, out: *
         *out = match id {
             PARAM_GAIN => s.gain,
             PARAM_FAULT => s.fault,
+            PARAM_DELAY => s.wanted as f64,
             _ => return false,
         };
     }
@@ -343,7 +431,11 @@ unsafe extern "C" fn state_save(plugin: *const clap_plugin, stream: *const clap_
         if s.fault == 3.0 {
             hang();
         }
-        let bytes = s.gain.to_le_bytes();
+        let bytes = if s.kind == Kind::Late {
+            (s.wanted as f64).to_le_bytes()
+        } else {
+            s.gain.to_le_bytes()
+        };
         (*stream)
             .write
             .is_some_and(|w| w(stream, bytes.as_ptr().cast(), 8) == 8)
@@ -360,15 +452,22 @@ unsafe extern "C" fn state_load(plugin: *const clap_plugin, stream: *const clap_
         if read != 8 {
             return false;
         }
-        state(plugin).gain = f64::from_le_bytes(bytes);
+        let s = state(plugin);
+        if s.kind == Kind::Late {
+            s.wanted = f64::from_le_bytes(bytes) as usize;
+        } else {
+            s.gain = f64::from_le_bytes(bytes);
+        }
     }
     true
 }
 
 unsafe extern "C" fn latency(plugin: *const clap_plugin) -> u32 {
     // SAFETY: a plugin from `create`.
-    match unsafe { state(plugin) }.kind {
+    let s = unsafe { state(plugin) };
+    match s.kind {
         Kind::Delay => DELAY_FRAMES as u32,
+        Kind::Late => s.length as u32,
         _ => 0,
     }
 }
@@ -394,6 +493,7 @@ static STATE: clap_plugin_state = clap_plugin_state {
     load: Some(state_load),
 };
 static LATENCY: clap_plugin_latency = clap_plugin_latency { get: Some(latency) };
+static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(latency) };
 
 unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
     // SAFETY: a NUL-terminated id.
@@ -406,6 +506,8 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         (&PARAMS as *const clap_plugin_params).cast()
     } else if id == CLAP_EXT_STATE {
         (&STATE as *const clap_plugin_state).cast()
+    } else if id == CLAP_EXT_TAIL {
+        (&TAIL as *const clap_plugin_tail).cast()
     } else if id == CLAP_EXT_LATENCY {
         (&LATENCY as *const clap_plugin_latency).cast()
     } else {
@@ -428,7 +530,7 @@ unsafe extern "C" fn get(
 
 unsafe extern "C" fn create(
     _: *const clap_plugin_factory,
-    _: *const clap_host,
+    host: *const clap_host,
     id: *const c_char,
 ) -> *const clap_plugin {
     // SAFETY: a NUL-terminated id.
@@ -453,8 +555,13 @@ unsafe extern "C" fn create(
                 amp: 0.0,
             })
             .collect(),
-        delay: vec![[0.0; 2]; DELAY_FRAMES],
+        delay: vec![[0.0; 2]; MAX_DELAY_FRAMES],
         at: 0,
+        host,
+        wanted: DELAY_FRAMES,
+        length: 0,
+        processed: false,
+        asked: false,
     });
     Box::into_raw(Box::new(clap_plugin {
         desc,
