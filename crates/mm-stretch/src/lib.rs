@@ -6,7 +6,7 @@
 //! - [`change_tempo`] changes the length and keeps the pitch.
 //! - [`change_pitch`] changes the pitch and keeps the length.
 //! - [`warp`] moves chosen moments to other times and keeps the pitch.
-//! - [`onsets`] finds where notes and hits begin.
+//! - [`onsets`] finds where notes and hits begin, and [`tempo`] how fast they go.
 //!
 //! Audio is one `Vec` per channel; all must be the same length. Channels are
 //! stretched together, so the phase between them, which places a sound in
@@ -15,10 +15,12 @@
 
 mod onsets;
 mod resample;
+mod tempo;
 mod vocoder;
 
 pub use onsets::{onsets, Onset};
 pub use resample::resample;
+pub use tempo::{tempo, Tempo};
 pub use vocoder::{stretch, warp};
 
 /// Told how far an operation has got; `false` stops it.

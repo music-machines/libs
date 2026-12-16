@@ -73,7 +73,7 @@ pub fn onsets(
 }
 
 /// How much louder each window's spectrum got, with the hop and window sizes.
-fn flux(
+pub(crate) fn flux(
     channels: &[&[f32]],
     sample_rate: u32,
     progress: &mut Progress,
