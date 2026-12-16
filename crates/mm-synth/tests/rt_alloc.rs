@@ -7,8 +7,8 @@ use common::*;
 use mm_core::AudioClip;
 use mm_midi::{Instrument, MidiMessage};
 use mm_synth::{
-    Sampler, SamplerParams, SoundFont, SoundFontParams, SoundFontSynth, Synth, SynthParams,
-    Waveform, Zone,
+    DrumMachine, Pad, Sampler, SamplerParams, SoundFont, SoundFontParams, SoundFontSynth, Synth,
+    SynthParams, Waveform, Zone,
 };
 
 #[global_allocator]
@@ -137,4 +137,23 @@ fn soundfont_does_not_allocate() {
         drive(s);
     };
     assert_eq!(mm_testing::count_allocations(|| drive_all(&mut synth)), 0);
+}
+
+#[test]
+fn the_drum_machine_does_not_allocate_while_playing() {
+    let sample = Arc::new(AudioClip {
+        sample_rate: 44_100,
+        l: vec![0.1; 20_000],
+        r: vec![0.1; 20_000],
+    });
+    let pads = (36..96)
+        .map(|key| {
+            let mut pad = Pad::new(key, sample.clone());
+            pad.choke = key % 3;
+            pad.tune = f32::from(key % 5) - 2.0;
+            pad
+        })
+        .collect();
+    let mut drums = DrumMachine::new(pads, 0.5, 48_000);
+    assert_eq!(mm_testing::count_allocations(|| drive(&mut drums)), 0);
 }

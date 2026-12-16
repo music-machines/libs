@@ -153,3 +153,14 @@ fn output_does_not_depend_on_the_block_size() {
     assert_eq!(out(64), out(1_500));
     assert_eq!(out(7), out(480));
 }
+
+#[test]
+fn a_drum_hit_renders_to_a_clip() {
+    let bytes = mm_testing::sf2::tiny();
+    let font = mm_synth::SoundFont::read(&mut bytes.as_slice()).unwrap();
+    let hit = font.drum_hit(0, 38, 48_000).unwrap();
+    assert_eq!(hit.sample_rate, 48_000);
+    assert_eq!(hit.l.len(), hit.r.len());
+    assert!(!hit.l.is_empty() && hit.l.len() <= 4 * 48_000 + 512);
+    assert!(hit.l.iter().any(|v| v.abs() > 0.01));
+}

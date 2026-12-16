@@ -6,12 +6,14 @@
 //! when the instrument is built; playing never allocates, locks or blocks.
 //! Builds for `wasm32-unknown-unknown`.
 
+mod drums;
 mod env;
 mod sampler;
 mod soundfont;
 mod synth;
 mod voices;
 
+pub use drums::{DrumMachine, Pad};
 pub use env::{AdsrParams, EnvCoefs, Envelope};
 pub use sampler::{Sampler, SamplerParams, Zone};
 pub use soundfont::{

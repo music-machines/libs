@@ -73,6 +73,51 @@ impl SoundFont {
     }
 
     /// Bytes of sample data held in memory.
+    /// One hit of the drum kit `program`, rendered dry at full velocity: the
+    /// sound of `key` until it has died away, or four seconds of it. For use
+    /// as a [`Pad`](crate::Pad)'s sample. Allocates, and takes a while.
+    pub fn drum_hit(
+        &self,
+        program: u8,
+        key: u8,
+        sample_rate: u32,
+    ) -> Result<mm_core::AudioClip, SoundFontError> {
+        const BLOCK: usize = 512;
+        let params = SoundFontParams {
+            polyphony: 16,
+            effects: false,
+            ..SoundFontParams::default()
+        };
+        let mut synth =
+            SoundFontSynth::with_preset(self, sample_rate, &params, DRUM_BANK, program)?;
+        synth.event(MidiMessage::NoteOn {
+            channel: DRUM_CHANNEL,
+            key,
+            velocity: 127,
+        });
+        let max = sample_rate as usize * 4;
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        let mut loud_until = 0;
+        while l.len() < max {
+            let start = l.len();
+            l.resize(start + BLOCK, 0.0);
+            r.resize(start + BLOCK, 0.0);
+            synth.render(&mut l[start..], &mut r[start..]);
+            for i in start..l.len() {
+                if l[i].abs().max(r[i].abs()) > 1e-4 {
+                    loud_until = i + 1;
+                }
+            }
+            // A tenth of a second of near silence: it is over.
+            if l.len() - loud_until > sample_rate as usize / 10 {
+                break;
+            }
+        }
+        l.truncate(loud_until);
+        r.truncate(loud_until);
+        Ok(mm_core::AudioClip { sample_rate, l, r })
+    }
+
     pub fn sample_bytes(&self) -> usize {
         std::mem::size_of_val(self.0.get_wave_data())
     }
