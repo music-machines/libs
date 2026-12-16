@@ -5,15 +5,18 @@
 //!   change together.
 //! - [`change_tempo`] changes the length and keeps the pitch.
 //! - [`change_pitch`] changes the pitch and keeps the length.
+//! - [`onsets`] finds where notes and hits begin.
 //!
 //! Audio is one `Vec` per channel; all must be the same length. Channels are
 //! stretched together, so the phase between them, which places a sound in
 //! stereo, stays. Each function takes a progress callback, told how far it has
 //! got from 0 to 1; returning `false` stops it with [`Cancelled`].
 
+mod onsets;
 mod resample;
 mod vocoder;
 
+pub use onsets::{onsets, Onset};
 pub use resample::resample;
 pub use vocoder::stretch;
 
