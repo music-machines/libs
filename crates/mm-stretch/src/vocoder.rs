@@ -94,18 +94,113 @@ pub fn stretch(
     if len == frames {
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
-    let size = WINDOW
+    // Input frames for each output frame.
+    let step = frames as f64 / len as f64;
+    let read_at = |output: f64| (output * step, false);
+    render(channels, len, sample_rate, &read_at, progress)
+}
+
+/// `channels` over `len` frames at the same pitch, with each of `anchors` (a
+/// frame of the input and the frame of the output it is to play at) held in
+/// place and the audio between them stretched or squeezed to fit. Anchors are
+/// for hits: the audio right around one is copied as it is, so it stays sharp.
+///
+/// Anchors must rise in both input and output, and lie strictly between the
+/// two ends of the audio; ones that do not are left out.
+pub fn warp(
+    channels: &[&[f32]],
+    anchors: &[(usize, usize)],
+    len: usize,
+    sample_rate: u32,
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let frames = channels.first().map_or(0, |c| c.len());
+    if frames == 0 || len == 0 {
+        return Ok(channels.iter().map(|_| vec![0.0; len]).collect());
+    }
+    let map = Map::new(frames, len, anchors, window_size(sample_rate));
+    if map.is_identity() {
+        return Ok(channels.iter().map(|c| c.to_vec()).collect());
+    }
+    render(channels, len, sample_rate, &|at| map.read_at(at), progress)
+}
+
+fn window_size(sample_rate: u32) -> usize {
+    WINDOW
         << (sample_rate
             .max(1)
             .div_ceil(48_000)
             .next_power_of_two()
-            .ilog2());
+            .ilog2())
+}
+
+/// Which input frame plays at each output frame: straight lines between knots.
+struct Map {
+    /// (output, input), rising in both.
+    knots: Vec<(f64, f64)>,
+    /// Output frames around each anchor that are copied, in order.
+    copied: Vec<(f64, f64)>,
+}
+
+impl Map {
+    fn new(frames: usize, len: usize, anchors: &[(usize, usize)], size: usize) -> Self {
+        let mut held: Vec<(f64, f64)> = vec![(0.0, 0.0)];
+        for &(input, output) in anchors {
+            let last = *held.last().unwrap_or(&(0.0, 0.0));
+            let (o, i) = (output as f64, input as f64);
+            if o > last.0 && i > last.1 && output < len && input < frames {
+                held.push((o, i));
+            }
+        }
+        held.push((len as f64, frames as f64));
+        let (half, hop) = ((size / 2) as f64, (size / OVERLAP) as f64);
+        let mut knots = vec![held[0]];
+        let mut copied = Vec::new();
+        for w in held.windows(3) {
+            let (before, (o, i), after) = (w[0], w[1], w[2]);
+            // Never more than a third of the way to a neighbour, on either side.
+            let room = |a: (f64, f64), b: (f64, f64)| ((b.0 - a.0).min(b.1 - a.1) / 3.0).floor();
+            let pre = half.min(room(before, (o, i)));
+            let post = (half + hop).min(room((o, i), after));
+            knots.push((o - pre, i - pre));
+            knots.push((o + post, i + post));
+            copied.push((o - pre, o + post));
+        }
+        knots.push(*held.last().unwrap_or(&(0.0, 0.0)));
+        knots.dedup();
+        Self { knots, copied }
+    }
+
+    fn is_identity(&self) -> bool {
+        self.knots.iter().all(|(o, i)| o == i)
+    }
+
+    /// The input frame at output frame `at`, and whether it is copied from there.
+    fn read_at(&self, at: f64) -> (f64, bool) {
+        let next = self.knots.partition_point(|k| k.0 <= at);
+        let next = next.clamp(1, self.knots.len() - 1);
+        let ((o0, i0), (o1, i1)) = (self.knots[next - 1], self.knots[next]);
+        let input = i0 + (at - o0) * (i1 - i0) / (o1 - o0).max(1e-9);
+        let zone = self.copied.partition_point(|z| z.1 < at);
+        let copied = self.copied.get(zone).is_some_and(|z| z.0 <= at);
+        (input, copied)
+    }
+}
+
+/// The vocoder itself. `read_at` says which input frame belongs at an output
+/// frame, and whether the window there is to be copied without turning.
+fn render(
+    channels: &[&[f32]],
+    len: usize,
+    sample_rate: u32,
+    read_at: &dyn Fn(f64) -> (f64, bool),
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let size = window_size(sample_rate);
     let hop = size / OVERLAP;
     let half = size / 2;
     let bins = half + 1;
     let transform = Transform::new(size);
-    // Input frames for each output frame.
-    let step = frames as f64 / len as f64;
     // Window `k` is centred on output frame `k * hop`.
     let count = (len + half).div_ceil(hop) + 1;
 
@@ -116,9 +211,10 @@ pub fn stretch(
         if k % REPORT == 0 && !progress(k as f32 / count as f32) {
             return Err(Cancelled);
         }
-        let start = (k as f64 * hop as f64 * step).round() as i64 - half as i64;
+        let (centre, copied) = read_at((k * hop) as f64);
+        let start = centre.round() as i64 - half as i64;
         let mut now: Vec<Spectrum> = channels.iter().map(|c| transform.read(c, start)).collect();
-        if let Some(written) = &written {
+        if let Some(written) = written.as_ref().filter(|_| !copied) {
             // What the input was doing one hop before this window.
             let before: Vec<Spectrum> = channels
                 .iter()

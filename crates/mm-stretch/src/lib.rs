@@ -5,6 +5,7 @@
 //!   change together.
 //! - [`change_tempo`] changes the length and keeps the pitch.
 //! - [`change_pitch`] changes the pitch and keeps the length.
+//! - [`warp`] moves chosen moments to other times and keeps the pitch.
 //! - [`onsets`] finds where notes and hits begin.
 //!
 //! Audio is one `Vec` per channel; all must be the same length. Channels are
@@ -18,7 +19,7 @@ mod vocoder;
 
 pub use onsets::{onsets, Onset};
 pub use resample::resample;
-pub use vocoder::stretch;
+pub use vocoder::{stretch, warp};
 
 /// Told how far an operation has got; `false` stops it.
 pub type Progress<'a> = dyn FnMut(f32) -> bool + 'a;
