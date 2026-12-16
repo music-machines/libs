@@ -1,10 +1,11 @@
 //! SoundFont 2 (`.sf2`) playback: sampled instruments, General MIDI programs and
 //! the drum kit on channel 10. The synthesis is `rustysynth`.
 
+use std::collections::HashMap;
 use std::fmt;
 use std::io::Read;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use mm_midi::{Instrument, MidiMessage};
 use rustysynth::{Synthesizer, SynthesizerSettings};
@@ -38,13 +39,16 @@ pub struct Preset {
 
 /// A loaded SoundFont. Cloning is cheap: instruments share the samples.
 #[derive(Clone)]
-pub struct SoundFont(Arc<rustysynth::SoundFont>);
+pub struct SoundFont(Arc<rustysynth::SoundFont>, Arc<Mutex<Hits>>);
+
+/// Drum hits already rendered, by program, key and sample rate.
+type Hits = HashMap<(u8, u8, u32), Arc<mm_core::AudioClip>>;
 
 impl SoundFont {
     pub fn read(reader: &mut impl Read) -> Result<Self, SoundFontError> {
         let font = rustysynth::SoundFont::new(reader)
             .map_err(|e| SoundFontError(format!("not a usable SoundFont: {e}")))?;
-        Ok(Self(Arc::new(font)))
+        Ok(Self(Arc::new(font), Arc::default()))
     }
 
     /// Load a file, all of it, into memory.
@@ -75,8 +79,29 @@ impl SoundFont {
     /// Bytes of sample data held in memory.
     /// One hit of the drum kit `program`, rendered dry at full velocity: the
     /// sound of `key` until it has died away, or four seconds of it. For use
-    /// as a [`Pad`](crate::Pad)'s sample. Allocates, and takes a while.
+    /// as a [`Pad`](crate::Pad)'s sample. The first call for a hit allocates
+    /// and takes a while; the font and its clones remember the result.
     pub fn drum_hit(
+        &self,
+        program: u8,
+        key: u8,
+        sample_rate: u32,
+    ) -> Result<Arc<mm_core::AudioClip>, SoundFontError> {
+        let id = (program, key, sample_rate);
+        let cache = || {
+            self.1
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+        };
+        if let Some(hit) = cache().get(&id) {
+            return Ok(hit.clone());
+        }
+        let hit = Arc::new(self.render_hit(program, key, sample_rate)?);
+        cache().insert(id, hit.clone());
+        Ok(hit)
+    }
+
+    fn render_hit(
         &self,
         program: u8,
         key: u8,

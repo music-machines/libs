@@ -163,4 +163,6 @@ fn a_drum_hit_renders_to_a_clip() {
     assert_eq!(hit.l.len(), hit.r.len());
     assert!(!hit.l.is_empty() && hit.l.len() <= 4 * 48_000 + 512);
     assert!(hit.l.iter().any(|v| v.abs() > 0.01));
+    let again = font.clone().drum_hit(0, 38, 48_000).unwrap();
+    assert!(std::sync::Arc::ptr_eq(&hit, &again));
 }
