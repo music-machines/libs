@@ -64,3 +64,37 @@ fn input_callback_does_not_allocate() {
         assert_eq!(stopper.1, 0, "stopping");
     }
 }
+
+#[test]
+fn a_multitrack_callback_does_not_allocate() {
+    use mm_engine::MonitorSource;
+    use RecordChannels::{Mono, Stereo};
+    let dir = mm_testdir::TestDir::new("mm-engine-alloc-multi");
+    let mut cfg = RecorderConfig::new(&dir);
+    cfg.ring_seconds = 0.1;
+    let (mut rec, mut input) = Recorder::new(cfg, 48_000, 8).unwrap();
+    let block = vec![0.25f32; 512 * 8];
+    input.process(&block);
+    rec.set_monitor(true);
+    let source = |channels| MonitorSource {
+        channels,
+        left: 0.5,
+        right: 0.5,
+    };
+    rec.set_monitor_mix(&[source(Mono(5)), source(Stereo(0, 1))]);
+    rec.start_tracks(StartAt::Now, &[Mono(7), Stereo(2, 3), Stereo(0, 1)])
+        .unwrap();
+    let n = count_allocations(|| (0..500).for_each(|_| input.process(&block)));
+    assert_eq!(n, 0, "recording three tracks");
+    let total = std::thread::scope(|s| {
+        let h = s.spawn(|| rec.stop_tracks().unwrap());
+        let mut total = 0;
+        while !h.is_finished() {
+            total += count_allocations(|| input.process(&block));
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert_eq!(h.join().unwrap().len(), 3);
+        total
+    });
+    assert_eq!(total, 0, "stopping");
+}

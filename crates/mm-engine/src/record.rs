@@ -37,6 +37,18 @@ const ARMED: u32 = 1;
 const RECORDING: u32 = 2;
 const STOPPING: u32 = 3;
 
+/// The most device channels a recorder reads, records or monitors.
+pub const MAX_CHANNELS: usize = 64;
+
+/// One input in the monitor mix: these device channels, heard at these levels
+/// on the left and right of the output.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonitorSource {
+    pub channels: RecordChannels,
+    pub left: f32,
+    pub right: f32,
+}
+
 /// Which device channels end up in the recording. Indices are zero-based.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordChannels {
@@ -65,7 +77,8 @@ impl RecordChannels {
         }
     }
 
-    fn pair(self) -> (u16, u16) {
+    /// The device channels of the left and right side.
+    pub fn pair(self) -> (u16, u16) {
         match self {
             Self::Mono(c) => (c, c),
             Self::Stereo(l, r) => (l, r),
@@ -133,7 +146,6 @@ pub struct Take {
 }
 
 /// Counters the audio thread updates and other threads read.
-#[derive(Default)]
 pub struct InputStats {
     pub callbacks: AtomicU64,
     pub frames: AtomicU64,
@@ -148,9 +160,34 @@ pub struct InputStats {
     /// Frames of the current take (including dropped ones) so far.
     pub take_frames: AtomicU64,
     peak_bits: AtomicU32,
+    channel_peaks: [AtomicU32; MAX_CHANNELS],
+}
+
+impl Default for InputStats {
+    fn default() -> Self {
+        Self {
+            callbacks: AtomicU64::new(0),
+            frames: AtomicU64::new(0),
+            dropped_frames: AtomicU64::new(0),
+            dropped_blocks: AtomicU64::new(0),
+            monitor_dropped_frames: AtomicU64::new(0),
+            device_errors: AtomicU64::new(0),
+            take_frames: AtomicU64::new(0),
+            peak_bits: AtomicU32::new(0),
+            channel_peaks: std::array::from_fn(|_| AtomicU32::new(0)),
+        }
+    }
 }
 
 impl InputStats {
+    /// Largest absolute sample on one device channel since the last call for
+    /// that channel. Zero for a channel the device does not have.
+    pub fn take_channel_peak(&self, channel: u16) -> f32 {
+        self.channel_peaks
+            .get(channel as usize)
+            .map_or(0.0, |p| f32::from_bits(p.swap(0, Ordering::Relaxed)))
+    }
+
     /// Largest absolute sample since the last call, over all device channels.
     pub fn take_peak(&self) -> f32 {
         f32::from_bits(self.peak_bits.swap(0, Ordering::Relaxed))
@@ -169,6 +206,11 @@ struct Shared {
     take_start: AtomicU64,
     take_dropped: AtomicU64,
     monitor: AtomicBool,
+    /// Device channels of the take, in the order they sit in a ring frame.
+    map: [AtomicU32; MAX_CHANNELS],
+    map_len: AtomicU32,
+    /// Left and right monitor gain of each device channel, as float bits.
+    monitor_gains: [[AtomicU32; 2]; MAX_CHANNELS],
     stats: Arc<InputStats>,
 }
 
@@ -184,9 +226,8 @@ pub struct InputProcessor {
     shared: Arc<Shared>,
     transport: Option<Arc<Transport>>,
     device_channels: usize,
-    left: usize,
-    right: usize,
-    rec_channels: usize,
+    map: [u16; MAX_CHANNELS],
+    map_len: usize,
     ring: Producer<f32>,
     gaps: Producer<Gap>,
     monitor_ring: Producer<f32>,
@@ -211,9 +252,22 @@ impl InputProcessor {
         let timeline = self.transport.as_ref().map_or(self.clock, |t| t.position());
         self.clock += frames as u64;
 
-        self.shared
-            .stats
-            .note_peak(input.iter().fold(0.0f32, |m, s| m.max(s.abs())));
+        let mut peaks = [0.0f32; MAX_CHANNELS];
+        let mut peak = 0.0f32;
+        for frame in input.chunks_exact(ch) {
+            for (i, s) in frame.iter().enumerate() {
+                let a = s.abs();
+                peak = peak.max(a);
+                if let Some(p) = peaks.get_mut(i) {
+                    *p = p.max(a);
+                }
+            }
+        }
+        let stats = &self.shared.stats;
+        stats.note_peak(peak);
+        for (held, p) in stats.channel_peaks.iter().zip(peaks).take(ch) {
+            held.fetch_max(p.to_bits(), Ordering::Relaxed);
+        }
 
         if self.shared.monitor.load(Ordering::Relaxed) {
             self.monitor(input, frames);
@@ -251,6 +305,11 @@ impl InputProcessor {
                     .is_ok()
                 {
                     self.recording = true;
+                    self.map_len = (self.shared.map_len.load(Ordering::Relaxed) as usize)
+                        .clamp(1, MAX_CHANNELS);
+                    for (to, from) in self.map.iter_mut().zip(&self.shared.map) {
+                        *to = from.load(Ordering::Relaxed) as u16;
+                    }
                     self.take_frames = 0;
                     self.take_dropped = 0;
                     self.gap = None;
@@ -278,26 +337,40 @@ impl InputProcessor {
                 .fetch_add(frames as u64, Ordering::Relaxed);
             return;
         };
-        let (l, r) = (self.left, self.right);
         let ch = self.device_channels;
-        chunk.fill_from_iter((0..frames).flat_map(|f| [input[f * ch + l], input[f * ch + r]]));
+        // Read the mix once per callback; most channels are not in it.
+        let mut mix = [(0usize, 0.0f32, 0.0f32); MAX_CHANNELS];
+        let mut n = 0;
+        for (c, [l, r]) in self.shared.monitor_gains.iter().enumerate().take(ch) {
+            let l = f32::from_bits(l.load(Ordering::Relaxed));
+            let r = f32::from_bits(r.load(Ordering::Relaxed));
+            if l != 0.0 || r != 0.0 {
+                mix[n] = (c, l, r);
+                n += 1;
+            }
+        }
+        chunk.fill_from_iter((0..frames).flat_map(move |f| {
+            mix[..n].iter().fold([0.0f32; 2], |[a, b], &(c, l, r)| {
+                let s = input[f * ch + c];
+                [a + s * l, b + s * r]
+            })
+        }));
     }
 
     fn record(&mut self, input: &[f32], from: usize, frames: usize) {
         let n = (frames - from) as u64;
-        let samples = (frames - from) * self.rec_channels;
+        let samples = (frames - from) * self.map_len;
         let room = self.ring.slots() >= samples && (self.gap.is_none() || self.gaps.slots() > 0);
         if room {
             if let Some(gap) = self.gap.take() {
                 let _ = self.gaps.push(gap);
             }
             if let Ok(chunk) = self.ring.write_chunk_uninit(samples) {
-                let (l, r, mono) = (self.left, self.right, self.rec_channels == 1);
+                let (map, n) = (self.map, self.map_len);
                 let ch = self.device_channels;
-                chunk.fill_from_iter((from..frames).flat_map(move |f| {
-                    let pair = [input[f * ch + l], input[f * ch + r]];
-                    pair.into_iter().take(if mono { 1 } else { 2 })
-                }));
+                chunk.fill_from_iter(
+                    (from * n..frames * n).map(move |i| input[i / n * ch + map[i % n] as usize]),
+                );
             }
         } else {
             let at = self.take_frames;
@@ -366,8 +439,9 @@ impl MonitorTap {
 
 enum Cmd {
     Begin {
-        path: PathBuf,
-        channels: u16,
+        /// Each file, and where its channels sit in a ring frame.
+        files: Vec<(PathBuf, Vec<usize>)>,
+        width: usize,
         sample_rate: u32,
         reply: Sender<Result<()>>,
     },
@@ -382,10 +456,12 @@ pub struct Recorder {
     monitor_tap: Option<MonitorTap>,
     sample_rate: u32,
     channels: RecordChannels,
+    device_channels: u16,
     dir: PathBuf,
     store: Option<Arc<AssetStore>>,
     takes: u32,
-    current: Option<PathBuf>,
+    /// The files of the running take and their channel counts.
+    current: Option<Vec<(PathBuf, u16)>>,
 }
 
 impl Recorder {
@@ -409,9 +485,13 @@ impl Recorder {
         std::fs::create_dir_all(&cfg.dir)
             .with_context(|| format!("creating {}", cfg.dir.display()))?;
 
-        let rec_ch = channels.count() as usize;
+        if left as usize >= MAX_CHANNELS || right as usize >= MAX_CHANNELS {
+            bail!("only the first {MAX_CHANNELS} input channels can be recorded");
+        }
+        // Room for every channel at once, so a multitrack take gets the full time.
+        let widest = (device_channels as usize).clamp(1, MAX_CHANNELS);
         let ring_frames = ((cfg.ring_seconds.max(0.05) * sample_rate as f32) as usize).max(64);
-        let (ring, ring_rx) = RingBuffer::<f32>::new(ring_frames * rec_ch);
+        let (ring, ring_rx) = RingBuffer::<f32>::new(ring_frames * widest);
         let (gaps, gaps_rx) = RingBuffer::<Gap>::new(1024);
         let monitor_frames = (sample_rate as usize / 4).max(64);
         let (monitor_ring, monitor_rx) = RingBuffer::<f32>::new(monitor_frames * 2);
@@ -424,8 +504,13 @@ impl Recorder {
             take_start: AtomicU64::new(0),
             take_dropped: AtomicU64::new(0),
             monitor: AtomicBool::new(cfg.monitor),
+            map: std::array::from_fn(|_| AtomicU32::new(0)),
+            map_len: AtomicU32::new(1),
+            monitor_gains: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
             stats,
         });
+        shared.monitor_gains[left as usize][0].store(1.0f32.to_bits(), Ordering::Relaxed);
+        shared.monitor_gains[right as usize][1].store(1.0f32.to_bits(), Ordering::Relaxed);
 
         let (tx, rx) = channel();
         let writer = std::thread::Builder::new()
@@ -437,9 +522,8 @@ impl Recorder {
             shared: shared.clone(),
             transport: cfg.transport,
             device_channels: device_channels as usize,
-            left: left as usize,
-            right: right as usize,
-            rec_channels: rec_ch,
+            map: [0; MAX_CHANNELS],
+            map_len: 1,
             ring,
             gaps,
             monitor_ring,
@@ -459,6 +543,7 @@ impl Recorder {
             }),
             sample_rate,
             channels,
+            device_channels,
             dir: cfg.dir,
             store: cfg.store,
             takes: 0,
@@ -475,9 +560,34 @@ impl Recorder {
         self.sample_rate
     }
 
-    /// Channels in each take.
+    /// Channels in each take made with [`start`](Self::start).
     pub fn channels(&self) -> RecordChannels {
         self.channels
+    }
+
+    /// Channels the device delivers.
+    pub fn device_channels(&self) -> u16 {
+        self.device_channels
+    }
+
+    /// Replace what monitoring plays: each source's device channels at its
+    /// levels, summed. A mono source is heard on both sides. Until this is
+    /// called the recorder's own channels are heard. Sources naming channels
+    /// the device lacks are left out. Takes effect within a callback.
+    pub fn set_monitor_mix(&self, sources: &[MonitorSource]) {
+        let mut gains = [[0.0f32; 2]; MAX_CHANNELS];
+        let have = (self.device_channels as usize).min(MAX_CHANNELS);
+        for s in sources {
+            let (l, r) = s.channels.pair();
+            if (l as usize) < have && (r as usize) < have {
+                gains[l as usize][0] += s.left;
+                gains[r as usize][1] += s.right;
+            }
+        }
+        for (held, new) in self.shared.monitor_gains.iter().zip(gains) {
+            held[0].store(new[0].to_bits(), Ordering::Relaxed);
+            held[1].store(new[1].to_bits(), Ordering::Relaxed);
+        }
     }
 
     /// Switch input monitoring on or off. Takes effect at the next callback.
@@ -507,8 +617,39 @@ impl Recorder {
 
     /// Begin a take. The audio thread picks it up at its next callback.
     pub fn start(&mut self, at: StartAt) -> Result<()> {
+        self.start_tracks(at, &[self.channels])
+    }
+
+    /// Begin one take per entry of `tracks`, each in its own file, all from the
+    /// same callbacks: they start on the same frame, have the same length and
+    /// share any dropout. Several may read the same device channel.
+    pub fn start_tracks(&mut self, at: StartAt, tracks: &[RecordChannels]) -> Result<()> {
         if self.is_active() {
             bail!("already recording");
+        }
+        if tracks.is_empty() {
+            bail!("nothing to record");
+        }
+        let mut map: Vec<u16> = Vec::new();
+        let mut slot = |c: u16| -> Result<usize> {
+            if c >= self.device_channels || c as usize >= MAX_CHANNELS {
+                bail!(
+                    "device has {} input channel(s); cannot record channel {}",
+                    self.device_channels,
+                    c + 1
+                );
+            }
+            Ok(map.iter().position(|&m| m == c).unwrap_or_else(|| {
+                map.push(c);
+                map.len() - 1
+            }))
+        };
+        let mut picks = Vec::with_capacity(tracks.len());
+        for t in tracks {
+            picks.push(match *t {
+                RecordChannels::Mono(c) => vec![slot(c)?],
+                RecordChannels::Stereo(l, r) => vec![slot(l)?, slot(r)?],
+            });
         }
         let cmd = self
             .cmd
@@ -518,13 +659,27 @@ impl Recorder {
         let millis = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_millis());
-        let path = self
-            .dir
-            .join(format!("take-{millis}-{:04}.wav", self.takes));
+        let files: Vec<(PathBuf, Vec<usize>)> = picks
+            .into_iter()
+            .enumerate()
+            .map(|(i, pick)| {
+                let part = if i == 0 {
+                    String::new()
+                } else {
+                    format!("-{}", i + 1)
+                };
+                let name = format!("take-{millis}-{:04}{part}.wav", self.takes);
+                (self.dir.join(name), pick)
+            })
+            .collect();
+        let current = files
+            .iter()
+            .map(|(path, pick)| (path.clone(), pick.len() as u16))
+            .collect();
         let (reply, done) = channel();
         cmd.send(Cmd::Begin {
-            path: path.clone(),
-            channels: self.channels.count(),
+            files,
+            width: map.len(),
             sample_rate: self.sample_rate,
             reply,
         })
@@ -536,11 +691,17 @@ impl Recorder {
             StartAt::Now => (0, 0),
             StartAt::Frame(f) => (1, f),
         };
+        for (held, c) in self.shared.map.iter().zip(&map) {
+            held.store(u32::from(*c), Ordering::Relaxed);
+        }
+        self.shared
+            .map_len
+            .store(map.len() as u32, Ordering::Relaxed);
         self.shared.start_mode.store(mode, Ordering::Relaxed);
         self.shared.start_target.store(target, Ordering::Relaxed);
         self.shared.take_dropped.store(0, Ordering::Relaxed);
         self.shared.stats.take_frames.store(0, Ordering::Relaxed);
-        self.current = Some(path);
+        self.current = Some(current);
         self.shared.state.store(ARMED, Ordering::Release);
         Ok(())
     }
@@ -553,7 +714,14 @@ impl Recorder {
     /// within a second (a stalled device), the take is closed anyway and may
     /// lack the frames of a trailing drop.
     pub fn stop(&mut self) -> Result<Take> {
-        let path = self
+        let mut takes = self.stop_tracks()?;
+        Ok(takes.swap_remove(0))
+    }
+
+    /// [`stop`](Self::stop) for takes begun with
+    /// [`start_tracks`](Self::start_tracks), in the order they were asked for.
+    pub fn stop_tracks(&mut self) -> Result<Vec<Take>> {
+        let files = self
             .current
             .take()
             .ok_or_else(|| anyhow!("not recording"))?;
@@ -601,22 +769,26 @@ impl Recorder {
             .map_err(|_| anyhow!("writer thread has stopped"))??;
         debug_assert!(written == frames || waited >= 1000);
 
-        let mut take = Take {
-            path,
-            asset: None,
-            start_frame: self.shared.take_start.load(Ordering::Relaxed),
-            frames: written,
-            sample_rate: self.sample_rate,
-            channels: self.channels.count(),
-            dropped_frames: self.shared.take_dropped.load(Ordering::Relaxed),
-        };
-        if let Some(store) = &self.store {
-            let id = store.put_file(&take.path)?;
-            let _ = std::fs::remove_file(&take.path);
-            take.path = store.path(&id);
-            take.asset = Some(id);
+        let mut takes = Vec::with_capacity(files.len());
+        for (path, channels) in files {
+            let mut take = Take {
+                path,
+                asset: None,
+                start_frame: self.shared.take_start.load(Ordering::Relaxed),
+                frames: written,
+                sample_rate: self.sample_rate,
+                channels,
+                dropped_frames: self.shared.take_dropped.load(Ordering::Relaxed),
+            };
+            if let Some(store) = &self.store {
+                let id = store.put_file(&take.path)?;
+                let _ = std::fs::remove_file(&take.path);
+                take.path = store.path(&id);
+                take.asset = Some(id);
+            }
+            takes.push(take);
         }
-        Ok(take)
+        Ok(takes)
     }
 }
 
@@ -630,34 +802,43 @@ impl Drop for Recorder {
     }
 }
 
+type Wav = hound::WavWriter<BufWriter<File>>;
+
 struct Open {
-    wav: hound::WavWriter<BufWriter<File>>,
-    channels: usize,
+    /// Each file, and where its channels sit in a ring frame.
+    files: Vec<(Wav, Vec<usize>)>,
+    width: usize,
     written: u64,
     pending: VecDeque<Gap>,
     error: Option<String>,
+    scratch: Vec<f32>,
 }
 
 impl Open {
     fn write(&mut self, samples: &[f32]) {
-        if self.error.is_some() {
-            return;
-        }
-        for &s in samples {
-            if let Err(e) = self.wav.write_sample(s) {
-                self.error = Some(e.to_string());
-                return;
+        for (wav, pick) in &mut self.files {
+            for frame in samples.chunks_exact(self.width) {
+                for &i in pick.iter() {
+                    if self.error.is_some() {
+                        return;
+                    }
+                    if let Err(e) = wav.write_sample(frame[i]) {
+                        self.error = Some(e.to_string());
+                    }
+                }
             }
         }
     }
 
     fn write_silence(&mut self, frames: u64) {
-        for _ in 0..frames * self.channels as u64 {
-            if self.error.is_some() {
-                return;
-            }
-            if let Err(e) = self.wav.write_sample(0.0f32) {
-                self.error = Some(e.to_string());
+        for (wav, pick) in &mut self.files {
+            for _ in 0..frames * pick.len() as u64 {
+                if self.error.is_some() {
+                    break;
+                }
+                if let Err(e) = wav.write_sample(0.0f32) {
+                    self.error = Some(e.to_string());
+                }
             }
         }
         self.written += frames;
@@ -675,7 +856,7 @@ impl Open {
     }
 
     fn write_data(&mut self, mut data: &[f32]) {
-        let ch = self.channels;
+        let ch = self.width;
         while !data.is_empty() {
             self.flush_due_gaps();
             let mut frames = (data.len() / ch) as u64;
@@ -708,8 +889,13 @@ fn drain(ring: &mut Consumer<f32>, gaps: &mut Consumer<Gap>, open: &mut Option<O
     };
     let (a, b) = chunk.as_slices();
     if let Some(o) = open {
-        o.write_data(a);
-        o.write_data(b);
+        // The ring may wrap in the middle of a frame, so join the halves.
+        let mut data = std::mem::take(&mut o.scratch);
+        data.clear();
+        data.extend_from_slice(a);
+        data.extend_from_slice(b);
+        o.write_data(&data);
+        o.scratch = data;
     }
     chunk.commit_all();
 }
@@ -723,7 +909,9 @@ fn finalize(mut o: Open) -> Result<u64> {
         bail!("writing recording: {e}");
     }
     let frames = o.written;
-    o.wav.finalize().context("finalizing recording")?;
+    for (wav, _) in o.files {
+        wav.finalize().context("finalizing recording")?;
+    }
     Ok(frames)
 }
 
@@ -733,26 +921,33 @@ fn writer_loop(mut ring: Consumer<f32>, mut gaps: Consumer<Gap>, rx: Receiver<Cm
         drain(&mut ring, &mut gaps, &mut open);
         match rx.recv_timeout(Duration::from_millis(2)) {
             Ok(Cmd::Begin {
-                path,
-                channels,
+                files,
+                width,
                 sample_rate,
                 reply,
             }) => {
-                let spec = hound::WavSpec {
-                    channels,
-                    sample_rate,
-                    bits_per_sample: 32,
-                    sample_format: hound::SampleFormat::Float,
-                };
-                let result = hound::WavWriter::create(&path, spec)
-                    .with_context(|| format!("creating {}", path.display()));
-                let _ = reply.send(result.map(|wav| {
+                let result = files
+                    .into_iter()
+                    .map(|(path, pick)| {
+                        let spec = hound::WavSpec {
+                            channels: pick.len() as u16,
+                            sample_rate,
+                            bits_per_sample: 32,
+                            sample_format: hound::SampleFormat::Float,
+                        };
+                        let wav = hound::WavWriter::create(&path, spec)
+                            .with_context(|| format!("creating {}", path.display()))?;
+                        Ok((wav, pick))
+                    })
+                    .collect::<Result<Vec<_>>>();
+                let _ = reply.send(result.map(|files| {
                     open = Some(Open {
-                        wav,
-                        channels: channels as usize,
+                        files,
+                        width,
                         written: 0,
                         pending: VecDeque::new(),
                         error: None,
+                        scratch: Vec::new(),
                     });
                 }));
             }

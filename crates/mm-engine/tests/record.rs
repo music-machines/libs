@@ -314,3 +314,137 @@ fn stats_and_peak_meter() {
     assert_eq!(stats.take_peak(), 0.7);
     assert_eq!(stats.take_peak(), 0.0);
 }
+
+/// Sample `f` of device channel `c`, different for every pair.
+fn marked(c: usize, f: usize) -> f32 {
+    (c as f32 + 1.0) * 0.1 + f as f32 * 1e-6
+}
+
+fn feed_marked(p: &mut mm_engine::InputProcessor, channels: usize, from: usize, frames: usize) {
+    let block: Vec<f32> = (0..frames * channels)
+        .map(|i| marked(i % channels, from + i / channels))
+        .collect();
+    p.process(&block);
+}
+
+fn samples(path: &std::path::Path) -> Vec<f32> {
+    hound::WavReader::open(path)
+        .unwrap()
+        .samples::<f32>()
+        .map(|s| s.unwrap())
+        .collect()
+}
+
+#[test]
+fn several_tracks_are_cut_from_the_same_frames() {
+    use mm_engine::{RecordChannels::*, Recorder, RecorderConfig, StartAt};
+    let dir = mm_testdir::TestDir::new("multitrack");
+    let (mut rec, mut input) = Recorder::new(RecorderConfig::new(dir.path()), 48_000, 6).unwrap();
+    let tracks = [Mono(4), Stereo(1, 2), Mono(2), Stereo(0, 0)];
+    rec.start_tracks(StartAt::Frame(1000), &tracks).unwrap();
+    let mut at = 0;
+    for _ in 0..40 {
+        feed_marked(&mut input, 6, at, 173);
+        at += 173;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    }
+    let takes = std::thread::scope(|s| {
+        let stop = s.spawn(move || rec.stop_tracks().unwrap());
+        while !stop.is_finished() {
+            input.process(&[]);
+            std::thread::yield_now();
+        }
+        stop.join().unwrap()
+    });
+    assert_eq!(takes.len(), 4);
+    let frames = at - 1000;
+    for (take, want) in takes.iter().zip([vec![4], vec![1, 2], vec![2], vec![0, 0]]) {
+        assert_eq!(take.start_frame, 1000);
+        assert_eq!(take.frames, frames as u64);
+        let expected: Vec<f32> = (1000..at)
+            .flat_map(|f| want.iter().map(move |&c| marked(c, f)))
+            .collect();
+        assert_eq!(samples(&take.path), expected);
+    }
+}
+
+#[test]
+fn a_ring_that_wraps_inside_a_frame_keeps_the_channels_apart() {
+    use mm_engine::{RecordChannels::*, Recorder, RecorderConfig, StartAt};
+    let dir = mm_testdir::TestDir::new("multitrack-wrap");
+    let mut cfg = RecorderConfig::new(dir.path());
+    cfg.ring_seconds = 0.05;
+    // Four channels' worth of ring holding three-channel frames.
+    let (mut rec, mut input) = Recorder::new(cfg, 2_000, 4).unwrap();
+    rec.start_tracks(StartAt::Now, &[Mono(0), Mono(1), Mono(3)])
+        .unwrap();
+    let mut at = 0;
+    for _ in 0..60 {
+        feed_marked(&mut input, 4, at, 37);
+        at += 37;
+        std::thread::sleep(std::time::Duration::from_millis(15));
+    }
+    let takes = std::thread::scope(|s| {
+        let stop = s.spawn(move || rec.stop_tracks().unwrap());
+        while !stop.is_finished() {
+            input.process(&[]);
+            std::thread::yield_now();
+        }
+        stop.join().unwrap()
+    });
+    for (take, c) in takes.iter().zip([0, 1, 3]) {
+        let got = samples(&take.path);
+        assert_eq!(got.len(), at);
+        // Dropped stretches are silent; everything else is where it belongs.
+        let mut heard = 0;
+        for (f, &s) in got.iter().enumerate() {
+            if s != 0.0 {
+                assert_eq!(s, marked(c, f));
+                heard += 1;
+            }
+        }
+        assert_eq!(heard as u64, at as u64 - take.dropped_frames);
+    }
+}
+
+#[test]
+fn a_channel_the_device_lacks_is_refused() {
+    use mm_engine::{RecordChannels::*, Recorder, RecorderConfig, StartAt};
+    let dir = mm_testdir::TestDir::new("multitrack-missing");
+    let (mut rec, _input) = Recorder::new(RecorderConfig::new(dir.path()), 48_000, 2).unwrap();
+    let err = rec
+        .start_tracks(StartAt::Now, &[Mono(0), Mono(2)])
+        .unwrap_err();
+    assert!(err.to_string().contains("channel 3"), "{err}");
+    assert!(!rec.is_active());
+}
+
+#[test]
+fn monitoring_mixes_the_chosen_inputs_and_meters_are_per_channel() {
+    use mm_engine::{MonitorSource, RecordChannels::*, Recorder, RecorderConfig};
+    let dir = mm_testdir::TestDir::new("monitor-mix");
+    let (mut rec, mut input) = Recorder::new(RecorderConfig::new(dir.path()), 48_000, 4).unwrap();
+    let mut tap = rec.take_monitor_tap().unwrap();
+    rec.set_monitor(true);
+    rec.set_monitor_mix(&[
+        MonitorSource {
+            channels: Mono(2),
+            left: 0.5,
+            right: 0.25,
+        },
+        MonitorSource {
+            channels: Stereo(0, 1),
+            left: 1.0,
+            right: 1.0,
+        },
+    ]);
+    input.process(&[0.1, 0.2, 0.4, 0.8]);
+    let mut out = [0.0f32; 2];
+    tap.mix_into(&mut out, 2);
+    assert!((out[0] - (0.1 + 0.2)).abs() < 1e-6, "{out:?}");
+    assert!((out[1] - (0.2 + 0.1)).abs() < 1e-6, "{out:?}");
+    let stats = rec.stats();
+    assert_eq!(stats.take_channel_peak(3), 0.8);
+    assert_eq!(stats.take_channel_peak(3), 0.0);
+    assert_eq!(stats.take_channel_peak(2), 0.4);
+}

@@ -19,7 +19,8 @@ pub use input::{
 };
 pub use rates::{common_rates, input_sample_rates, output_sample_rates, SampleRateRange};
 pub use record::{
-    InputProcessor, InputStats, MonitorTap, RecordChannels, Recorder, RecorderConfig, StartAt, Take,
+    InputProcessor, InputStats, MonitorSource, MonitorTap, RecordChannels, Recorder,
+    RecorderConfig, StartAt, Take, MAX_CHANNELS,
 };
 pub use settings::{
     choose_input, choose_output, settings_path, AudioActual, AudioSettings, AudioState, Choice,
