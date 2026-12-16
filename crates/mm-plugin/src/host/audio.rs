@@ -277,7 +277,11 @@ impl Ports {
 
     /// Channel `c` of the main port, if there is one.
     fn main(&mut self, c: usize, n: usize) -> Option<&mut [f32]> {
-        let pointer = *self.pointers.first()?.get(c)?;
+        self.channel(0, c, n)
+    }
+
+    fn channel(&mut self, port: usize, c: usize, n: usize) -> Option<&mut [f32]> {
+        let pointer = *self.pointers.get(port)?.get(c)?;
         // SAFETY: each channel holds `max_block >= n` samples, and the plugin is
         // not running while the slice is alive.
         Some(unsafe { std::slice::from_raw_parts_mut(pointer, n) })
@@ -618,6 +622,22 @@ impl Runner {
         }
         if let Some(right) = self.inputs.main(1, n) {
             right.copy_from_slice(&self.r[..n]);
+        }
+        if let Some(&channels) = self.instance.inputs.get(1) {
+            self.shm.read(Channel::KeyL, start, &mut self.l[..n]);
+            self.shm.read(Channel::KeyR, start, &mut self.r[..n]);
+            if let Some(left) = self.inputs.channel(1, 0, n) {
+                if channels == 1 {
+                    for (i, s) in left.iter_mut().enumerate() {
+                        *s = 0.5 * (self.l[i] + self.r[i]);
+                    }
+                } else {
+                    left.copy_from_slice(&self.l[..n]);
+                }
+            }
+            if let Some(right) = self.inputs.channel(1, 1, n) {
+                right.copy_from_slice(&self.r[..n]);
+            }
         }
 
         self.process(n);

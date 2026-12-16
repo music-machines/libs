@@ -27,6 +27,9 @@ pub const PORTS_ID: &str = "org.music-machines.test.ports";
 /// 1000 on the right. Silent without one.
 pub const CLOCK_ID: &str = "org.music-machines.test.clock";
 
+/// Has a sidechain input, which it adds to its main input.
+pub const SIDECHAIN_ID: &str = "org.music-machines.test.sidechain";
+
 /// Gain: `0..=2`, default 1. The sine instrument's level has the same id.
 pub const PARAM_GAIN: u32 = 1;
 /// Stepped, `1..=8`, default 1, on the gain plugin: its output is divided by it.

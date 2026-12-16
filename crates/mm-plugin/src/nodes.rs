@@ -19,6 +19,17 @@ impl Node for PluginEffect {
         );
     }
 
+    fn process_keyed(&mut self, _: u64, input: &Buf, key: &Buf, out: &mut Buf, frames: usize) {
+        self.0.process_keyed(
+            &input.l[..frames],
+            &input.r[..frames],
+            &key.l[..frames],
+            &key.r[..frames],
+            &mut out.l[..frames],
+            &mut out.r[..frames],
+        );
+    }
+
     fn latency(&self) -> usize {
         self.0.latency()
     }

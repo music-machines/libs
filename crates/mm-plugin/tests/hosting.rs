@@ -12,7 +12,7 @@ use mm_plugin::{
 };
 use mm_plugin_test::{
     CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN,
-    PORTS_ID, SINE_ID,
+    PORTS_ID, SIDECHAIN_ID, SINE_ID,
 };
 
 #[test]
@@ -34,7 +34,15 @@ fn scanning_survives_bad_files() {
         .collect();
     assert_eq!(
         ids,
-        [GAIN_ID, SINE_ID, DELAY_ID, LATE_ID, PORTS_ID, CLOCK_ID]
+        [
+            GAIN_ID,
+            SINE_ID,
+            DELAY_ID,
+            LATE_ID,
+            PORTS_ID,
+            CLOCK_ID,
+            SIDECHAIN_ID
+        ]
     );
     assert!(report.plugins[1].descriptor.is_instrument());
     assert!(!report.plugins[0].descriptor.is_instrument());
@@ -83,6 +91,28 @@ fn realtime_processing_is_one_block_late() {
 
     assert!(all(&block(&processor, 0.5), 0.0), "pipeline fill is silent");
     pump_until(&processor, |out| all(out, 0.25));
+}
+
+#[test]
+fn a_sidechain_reaches_the_plugins_second_input() {
+    let fixture = Fixture::new("sidechain");
+    let plugin = fixture.load(SIDECHAIN_ID, &Config::offline(RATE, BLOCK));
+    assert_eq!(plugin.info().sidechain_inputs, 2);
+    let processor = plugin.processor();
+
+    let input: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.01).sin()).collect();
+    let key: Vec<f32> = (0..1000).map(|i| (i as f32 * 0.03).cos()).collect();
+    let (mut l, mut r) = (vec![0.0; 1000], vec![0.0; 1000]);
+    processor.process_keyed(&input, &input, &key, &key, &mut l, &mut r);
+    for i in 0..1000 {
+        assert_eq!(l[i], input[i] + key[i], "frame {i}");
+        assert_eq!(r[i], input[i] + key[i]);
+    }
+    // Without a key the sidechain is silent, not left over.
+    assert!(all(&block(&processor, 0.5), 0.5));
+
+    let gain = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    assert_eq!(gain.info().sidechain_inputs, 0);
 }
 
 #[test]
