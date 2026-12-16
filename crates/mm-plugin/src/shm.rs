@@ -77,6 +77,7 @@ impl RawEvent {
             } => (5, bytes(u8::from(playing), numerator, denominator), bpm),
             PluginEvent::Beats(beats) => (6, 0, beats),
             PluginEvent::Seconds(seconds) => (7, 0, seconds),
+            PluginEvent::Bar { number, start } => (8, number as u32, start),
         };
         Self {
             frame,
@@ -114,6 +115,10 @@ impl RawEvent {
             },
             6 => PluginEvent::Beats(self.value),
             7 => PluginEvent::Seconds(self.value),
+            8 => PluginEvent::Bar {
+                number: self.a as i32,
+                start: self.value,
+            },
             _ => return None,
         })
     }

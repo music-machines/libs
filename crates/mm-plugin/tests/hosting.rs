@@ -456,6 +456,7 @@ fn the_transport_reaches_the_plugin_and_runs_on_between_calls() {
         seconds: 1.0,
         numerator: 3,
         denominator: 4,
+        bar: None,
     };
     processor.push_transport(0, &at(120.0, 8.0));
     processor.push_transport(600, &at(90.0, 20.0));

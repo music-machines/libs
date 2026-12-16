@@ -106,6 +106,12 @@ pub enum PluginEvent {
     },
     /// The song position in quarter notes.
     Beats(f64),
+    /// The bar the position is in: its number from 0, and where it starts in
+    /// quarter notes. Comes between [`Self::Beats`] and [`Self::Seconds`].
+    Bar {
+        number: i32,
+        start: f64,
+    },
     /// The song position in seconds; the last of the three.
     Seconds(f64),
 }
@@ -122,6 +128,18 @@ pub struct Transport {
     /// The time signature.
     pub numerator: u8,
     pub denominator: u8,
+    /// The bar the position is in, for a song whose time signature changes.
+    /// `None` counts bars of this signature from the start of the song.
+    pub bar: Option<Bar>,
+}
+
+/// A bar of the song.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Bar {
+    /// From 0.
+    pub number: i32,
+    /// Where it starts, in quarter notes.
+    pub start: f64,
 }
 
 /// Whether the host process behind a plugin is usable.

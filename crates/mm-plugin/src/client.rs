@@ -375,6 +375,15 @@ impl PluginProcessor {
             },
         );
         self.push_event(offset, PluginEvent::Beats(at.beats));
+        if let Some(bar) = at.bar {
+            self.push_event(
+                offset,
+                PluginEvent::Bar {
+                    number: bar.number,
+                    start: bar.start,
+                },
+            );
+        }
         self.push_event(offset, PluginEvent::Seconds(at.seconds));
     }
 

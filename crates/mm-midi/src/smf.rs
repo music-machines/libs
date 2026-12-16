@@ -114,7 +114,14 @@ impl Smf {
             if kind != b"MTrk" {
                 continue;
             }
-            parse_track(body, &mut all, &mut tempos, &mut end_tick, &mut None)?;
+            parse_track(
+                body,
+                &mut all,
+                &mut tempos,
+                &mut Vec::new(),
+                &mut end_tick,
+                &mut None,
+            )?;
             if all.len() > MAX_EVENTS {
                 return Err(SmfError::TooLarge);
             }
@@ -150,7 +157,14 @@ impl Smf {
             }
             events.clear();
             let mut name = None;
-            parse_track(body, &mut events, &mut Vec::new(), &mut 0, &mut name)?;
+            parse_track(
+                body,
+                &mut events,
+                &mut Vec::new(),
+                &mut Vec::new(),
+                &mut 0,
+                &mut name,
+            )?;
             let mut channels = events.iter().filter_map(|(_, msg)| match msg {
                 MidiMessage::NoteOn { channel, .. } => Some(*channel),
                 _ => None,
@@ -165,6 +179,50 @@ impl Smf {
             }
         }
         Ok(names)
+    }
+
+    /// The time signatures a file gives, in order, as (tick, beats in a bar,
+    /// the note that gets the beat). Ticks are at the file's own resolution. Of
+    /// several at one tick the last counts, and ones that mean nothing (no
+    /// beats, a note shorter than a 128th) are left out.
+    pub fn time_signatures(data: &[u8]) -> Result<Vec<(u64, u8, u8)>, SmfError> {
+        let mut r = Reader { data, pos: 0 };
+        if r.take(4).map_err(|_| SmfError::NotMidi)? != b"MThd" {
+            return Err(SmfError::NotMidi);
+        }
+        let header_len = r.u32()? as usize;
+        r.take(header_len)?;
+        let mut found: Vec<(u64, u8, u8)> = Vec::new();
+        let mut events = Vec::new();
+        while !r.done() {
+            let Ok(kind) = r.take(4) else { break };
+            let len = r.u32()? as usize;
+            let body = r.take(len)?;
+            if kind != b"MTrk" {
+                continue;
+            }
+            events.clear();
+            parse_track(
+                body,
+                &mut events,
+                &mut Vec::new(),
+                &mut found,
+                &mut 0,
+                &mut None,
+            )?;
+            if found.len() > MAX_EVENTS {
+                return Err(SmfError::TooLarge);
+            }
+        }
+        found.sort_by_key(|s| s.0);
+        let mut out: Vec<(u64, u8, u8)> = Vec::new();
+        for s in found {
+            match out.last_mut() {
+                Some(last) if last.0 == s.0 => *last = s,
+                _ => out.push(s),
+            }
+        }
+        Ok(out)
     }
 
     /// Write a single-track (format 0) file.
@@ -259,6 +317,7 @@ fn parse_track<'a>(
     body: &'a [u8],
     out: &mut Vec<(u64, MidiMessage)>,
     tempos: &mut Vec<(u64, u32)>,
+    signatures: &mut Vec<(u64, u8, u8)>,
     end_tick: &mut u64,
     name: &mut Option<&'a [u8]>,
 ) -> Result<(), SmfError> {
@@ -284,6 +343,10 @@ fn parse_track<'a>(
                         return Ok(());
                     }
                     0x03 if name.is_none() => *name = Some(data),
+                    // The beat is given as a power of two.
+                    0x58 if len >= 2 && data[0] > 0 && data[1] <= 7 => {
+                        signatures.push((tick, data[0], 1 << data[1]));
+                    }
                     0x51 if len == 3 => {
                         let mpq = u32::from_be_bytes([0, data[0], data[1], data[2]]);
                         if mpq == 0 {
@@ -515,5 +578,33 @@ mod tests {
             .map(|e| e.tick)
             .collect();
         assert_eq!(ticks, [0, 0x30, 0x60]);
+    }
+
+    #[test]
+    fn time_signatures_are_read_from_every_track() {
+        let track = |body: &[u8]| {
+            let mut t = b"MTrk".to_vec();
+            t.extend_from_slice(&(body.len() as u32).to_be_bytes());
+            t.extend_from_slice(body);
+            t
+        };
+        let mut file = b"MThd\0\0\0\x06\0\x01\0\x02\0\x60".to_vec();
+        // 4/4, then 7/8 after 768 ticks.
+        file.extend(track(&[
+            0, 0xff, 0x58, 4, 4, 2, 24, 8, //
+            0x86, 0x00, 0xff, 0x58, 4, 7, 3, 24, 8, //
+            0, 0xff, 0x2f, 0,
+        ]));
+        // 3/4 at 384 in another track, and one with no beats.
+        file.extend(track(&[
+            0x83, 0x00, 0xff, 0x58, 4, 3, 2, 24, 8, //
+            1, 0xff, 0x58, 4, 0, 2, 24, 8, //
+            0, 0xff, 0x2f, 0,
+        ]));
+        assert_eq!(
+            Smf::time_signatures(&file).unwrap(),
+            [(0, 4, 4), (384, 3, 4), (768, 7, 8)]
+        );
+        assert!(Smf::time_signatures(b"nope").is_err());
     }
 }

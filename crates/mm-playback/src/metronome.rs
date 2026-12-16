@@ -37,7 +37,8 @@ impl MetronomeHandle {
 /// Source node that clicks on every beat, accenting the first of each bar.
 pub struct Metronome {
     segments: Vec<TempoSegment>,
-    beats_per_bar: u64,
+    /// (beat, beats in a bar from that beat on), rising, the first at beat 0.
+    accents: Vec<(u64, u64)>,
     sample_rate: f32,
     handle: MetronomeHandle,
 }
@@ -50,11 +51,35 @@ impl Metronome {
         sample_rate: f32,
         handle: MetronomeHandle,
     ) -> Self {
+        Self::with_accents(segments, vec![(0, beats_per_bar)], sample_rate, handle)
+    }
+
+    /// For a song whose time signature changes. Each of `accents` is a beat
+    /// that begins a bar and how many beats the bars from there have; they must
+    /// rise, the first at beat 0. A change of beat length needs a segment of
+    /// its own in `segments`, whose `start_beat` keeps counting.
+    pub fn with_accents(
+        segments: Vec<TempoSegment>,
+        mut accents: Vec<(u64, u64)>,
+        sample_rate: f32,
+        handle: MetronomeHandle,
+    ) -> Self {
+        for a in &mut accents {
+            a.1 = a.1.max(1);
+        }
         Self {
             segments,
-            beats_per_bar: beats_per_bar.max(1),
+            accents,
             sample_rate,
             handle,
+        }
+    }
+
+    fn accented(&self, beat: u64) -> bool {
+        let after = self.accents.partition_point(|a| a.0 <= beat);
+        match after.checked_sub(1).map(|i| self.accents[i]) {
+            Some((from, per_bar)) => (beat - from).is_multiple_of(per_bar),
+            None => false,
         }
     }
 
@@ -66,11 +91,7 @@ impl Metronome {
         let beat = s.start_beat + (frame - s.start_frame) / s.frames_per_beat + 1e-9;
         let index = beat.floor();
         let since = (beat - index) * s.frames_per_beat;
-        click_sample(
-            since,
-            (index as u64).is_multiple_of(self.beats_per_bar),
-            self.sample_rate,
-        )
+        click_sample(since, self.accented(index as u64), self.sample_rate)
     }
 }
 
@@ -90,5 +111,34 @@ impl Node for Metronome {
             out.l[i] = s;
             out.r[i] = s;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn accents_follow_a_change_of_bar_length() {
+        let segments = vec![TempoSegment {
+            start_frame: 0.0,
+            start_beat: 0.0,
+            frames_per_beat: 1000.0,
+        }];
+        let m = Metronome::with_accents(
+            segments,
+            vec![(0, 4), (8, 3), (14, 5)],
+            48_000.0,
+            MetronomeHandle::new(true),
+        );
+        let downbeats: Vec<u64> = (0..25).filter(|&b| m.accented(b)).collect();
+        assert_eq!(downbeats, [0, 4, 8, 11, 14, 19, 24]);
+    }
+
+    #[test]
+    fn one_signature_is_as_before() {
+        let m = Metronome::new(Vec::new(), 3, 48_000.0, MetronomeHandle::new(true));
+        let downbeats: Vec<u64> = (0..10).filter(|&b| m.accented(b)).collect();
+        assert_eq!(downbeats, [0, 3, 6, 9]);
     }
 }
