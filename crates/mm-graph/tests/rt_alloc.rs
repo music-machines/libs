@@ -98,3 +98,37 @@ fn delay_compensation_does_not_allocate_while_latency_moves() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn a_sidechain_does_not_allocate() {
+    struct Keyed;
+    impl mm_graph::Node for Keyed {
+        fn process(&mut self, _: &mm_graph::Buf, _: &mut mm_graph::Buf, _: usize) {}
+        fn process_keyed(
+            &mut self,
+            _: u64,
+            input: &mm_graph::Buf,
+            key: &mm_graph::Buf,
+            out: &mut mm_graph::Buf,
+            frames: usize,
+        ) {
+            for i in 0..frames {
+                out.l[i] = input.l[i] * key.l[i];
+                out.r[i] = input.r[i] * key.r[i];
+            }
+        }
+    }
+    let mut g = mm_graph::GraphBuilder::new();
+    let main = g.add(mm_graph::SineSource::new(220.0, 48_000.0, 0.5));
+    let key = g.add(mm_graph::SineSource::new(2.0, 48_000.0, 1.0));
+    let node = g.add(Keyed);
+    g.connect(main, node);
+    g.connect_key(key, node);
+    let mut graph = g.compile(node, 512).unwrap();
+    graph.process_at(0, 512).unwrap();
+    let before = mm_testing::allocations();
+    for block in 1..64 {
+        graph.process_at(block * 512, 512).unwrap();
+    }
+    assert_eq!(mm_testing::allocations() - before, 0);
+}

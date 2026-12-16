@@ -30,6 +30,7 @@ enum Kind {
     Late,
     Ports,
     Clock,
+    Sidechain,
 }
 
 struct Features([*const c_char; 2]);
@@ -58,7 +59,7 @@ const fn descriptor(
     }
 }
 
-static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 6] = [
+static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 7] = [
     (
         Kind::Gain,
         descriptor(c"org.music-machines.test.gain", c"Test Gain", &EFFECT),
@@ -82,6 +83,14 @@ static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 6] = [
     (
         Kind::Clock,
         descriptor(c"org.music-machines.test.clock", c"Test Clock", &EFFECT),
+    ),
+    (
+        Kind::Sidechain,
+        descriptor(
+            c"org.music-machines.test.sidechain",
+            c"Test Sidechain",
+            &EFFECT,
+        ),
     ),
 ];
 
@@ -261,6 +270,13 @@ unsafe extern "C" fn process(
                 std::slice::from_raw_parts(*buffer.data32.add(1), n),
             )
         });
+        let key = (s.kind == Kind::Sidechain).then(|| {
+            let buffer = &*p.audio_inputs.add(1);
+            (
+                std::slice::from_raw_parts(*buffer.data32, n),
+                std::slice::from_raw_parts(*buffer.data32.add(1), n),
+            )
+        });
         let mut next = 0;
         s.processed = true;
         let mut clock = p.transport.as_ref().copied();
@@ -296,6 +312,11 @@ unsafe extern "C" fn process(
                     (out[0], out[1])
                 }
                 (Kind::Late | Kind::Ports, Some((l, r))) => (l[i] * gain, r[i] * gain),
+                // The input plus the sidechain, so a test hears both.
+                (Kind::Sidechain, Some((l, r))) => {
+                    let (kl, kr) = key.map_or((0.0, 0.0), |(a, b)| (a[i], b[i]));
+                    (l[i] + kl, r[i] + kr)
+                }
                 (Kind::Clock, _) => clock.map_or((0.0, 0.0), |t| {
                     let playing = t.flags & CLAP_TRANSPORT_IS_PLAYING != 0;
                     let moved = match playing {
@@ -331,6 +352,7 @@ unsafe extern "C" fn audio_port_count(plugin: *const clap_plugin, input: bool) -
     match (unsafe { state(plugin) }.kind, input) {
         (Kind::Sine, true) => 0,
         (Kind::Ports, false) => PORT_COUNT,
+        (Kind::Sidechain, true) => 2,
         _ => 1,
     }
 }
@@ -390,7 +412,7 @@ unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
         Kind::Gain => 3,
         Kind::Sine => 1,
         Kind::Late => 1,
-        Kind::Delay | Kind::Ports | Kind::Clock => 0,
+        Kind::Delay | Kind::Ports | Kind::Clock | Kind::Sidechain => 0,
     }
 }
 

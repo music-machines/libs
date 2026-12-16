@@ -59,6 +59,21 @@ pub trait Node: Send {
         self.process(input, output, frames);
     }
 
+    /// Like `process_at`, for a node with a sidechain (see
+    /// [`GraphBuilder::connect_key`]): `key` is the sum of what is connected to
+    /// that, delayed to line up with `input`. Only nodes with a key connection
+    /// are called this way; the default ignores it.
+    fn process_keyed(
+        &mut self,
+        position: u64,
+        input: &Buf,
+        _key: &Buf,
+        output: &mut Buf,
+        frames: usize,
+    ) {
+        self.process_at(position, input, output, frames);
+    }
+
     /// Frames by which this node delays what passes through it, now. A source
     /// that answers late (an instrument with lookahead) reports it too. Must be
     /// real-time safe.
@@ -126,6 +141,8 @@ impl DelayLine {
 
 struct Edge {
     from: usize,
+    /// Into the node's sidechain rather than its input.
+    key: bool,
     /// Only edges into nodes with several inputs ever need one.
     delay: Option<DelayLine>,
 }
@@ -178,7 +195,7 @@ impl std::error::Error for GraphError {}
 #[derive(Default)]
 pub struct GraphBuilder {
     nodes: Vec<Box<dyn Node>>,
-    edges: Vec<(usize, usize)>,
+    edges: Vec<(usize, usize, bool)>,
 }
 
 impl GraphBuilder {
@@ -193,20 +210,28 @@ impl GraphBuilder {
 
     /// Route `from`'s output into `to`'s input.
     pub fn connect(&mut self, from: NodeId, to: NodeId) {
-        self.edges.push((from.0, to.0));
+        self.edges.push((from.0, to.0, false));
+    }
+
+    /// Route `from`'s output into `to`'s sidechain, which the node is given
+    /// apart from its input ([`Node::process_keyed`]). It counts like any other
+    /// connection for loops and for delay compensation: input and sidechain
+    /// reach the node in step, whichever path is slower.
+    pub fn connect_key(&mut self, from: NodeId, to: NodeId) {
+        self.edges.push((from.0, to.0, true));
     }
 
     /// Validate, sort, and allocate. `output` is the node whose result is the graph output.
     pub fn compile(self, output: NodeId, max_block: usize) -> Result<Compiled, GraphError> {
         let n = self.nodes.len();
-        if output.0 >= n || self.edges.iter().any(|&(a, b)| a >= n || b >= n) {
+        if output.0 >= n || self.edges.iter().any(|&(a, b, _)| a >= n || b >= n) {
             return Err(GraphError::UnknownNode);
         }
 
         // Kahn's algorithm.
         let mut indeg = vec![0usize; n];
         let mut adj = vec![Vec::new(); n];
-        for &(a, b) in &self.edges {
+        for &(a, b, _) in &self.edges {
             adj[a].push(b);
             indeg[b] += 1;
         }
@@ -226,11 +251,16 @@ impl GraphBuilder {
         }
 
         let mut inputs_of: Vec<Vec<Edge>> = (0..n).map(|_| Vec::new()).collect();
-        for &(a, b) in &self.edges {
+        let mut keys: Vec<Option<Buf>> = (0..n).map(|_| None).collect();
+        for &(a, b, key) in &self.edges {
             inputs_of[b].push(Edge {
                 from: a,
+                key,
                 delay: None,
             });
+            if key && keys[b].is_none() {
+                keys[b] = Some(Buf::new(max_block));
+            }
         }
 
         let mut compiled = Compiled {
@@ -238,6 +268,7 @@ impl GraphBuilder {
             order,
             inputs_of,
             ins: (0..n).map(|_| Buf::new(max_block)).collect(),
+            keys,
             outs: (0..n).map(|_| Buf::new(max_block)).collect(),
             arrival: vec![0; n],
             leaving: vec![0; n],
@@ -263,6 +294,8 @@ pub struct Compiled {
     order: Vec<usize>,
     inputs_of: Vec<Vec<Edge>>,
     ins: Vec<Buf>,
+    /// The sidechain of each node that has one.
+    keys: Vec<Option<Buf>>,
     outs: Vec<Buf>,
     /// Latency of what each node is given, and of what it puts out.
     arrival: Vec<usize>,
@@ -329,15 +362,22 @@ impl Compiled {
         let mut short = false;
         for &i in &self.order {
             self.ins[i].clear(frames);
+            if let Some(key) = &mut self.keys[i] {
+                key.clear(frames);
+            }
             for edge in &mut self.inputs_of[i] {
                 // The source precedes `i` in topological order, so its output is final.
                 let source = &self.outs[edge.from];
+                let to = match &mut self.keys[i] {
+                    Some(key) if edge.key => key,
+                    _ => &mut self.ins[i],
+                };
                 match &mut edge.delay {
                     Some(line) => {
                         let delay = self.arrival[i] - self.leaving[edge.from];
-                        short |= !line.add(source, &mut self.ins[i], delay, frames);
+                        short |= !line.add(source, to, delay, frames);
                     }
-                    None => self.ins[i].add(source, frames),
+                    None => to.add(source, frames),
                 }
             }
             let node = &mut self.nodes[i];
@@ -345,7 +385,10 @@ impl Compiled {
             let arrival = self.arrival[i] as u64;
             let at = position.saturating_sub(arrival);
             node.set_preroll(arrival.saturating_sub(position).min(frames as u64) as usize);
-            node.process_at(at, &self.ins[i], &mut self.outs[i], frames);
+            match &self.keys[i] {
+                Some(key) => node.process_keyed(at, &self.ins[i], key, &mut self.outs[i], frames),
+                None => node.process_at(at, &self.ins[i], &mut self.outs[i], frames),
+            }
         }
         self.latency.0.short.store(short, Ordering::Relaxed);
         Ok(&self.outs[self.output])
@@ -597,6 +640,98 @@ impl Node for PeakMeter {
 
     fn set_downstream_latency(&mut self, frames: usize) {
         self.wait = frames;
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    /// One sample of 1.0 at the start of the timeline.
+    struct Click(bool);
+    impl Node for Click {
+        fn process(&mut self, _: &Buf, out: &mut Buf, frames: usize) {
+            out.l[..frames].fill(0.0);
+            out.r[..frames].fill(0.0);
+            if !self.0 {
+                out.l[0] = 1.0;
+                self.0 = true;
+            }
+        }
+    }
+
+    struct Late {
+        held: VecDeque<f32>,
+    }
+    impl Node for Late {
+        fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+            for i in 0..frames {
+                self.held.push_back(input.l[i]);
+                out.l[i] = self.held.pop_front().unwrap();
+                out.r[i] = 0.0;
+            }
+        }
+        fn latency(&self) -> usize {
+            100
+        }
+    }
+
+    /// Puts its input on the left and its sidechain on the right.
+    struct Both;
+    impl Node for Both {
+        fn process(&mut self, _: &Buf, _: &mut Buf, _: usize) {
+            panic!("a keyed node is called with its key");
+        }
+        fn process_keyed(&mut self, _: u64, input: &Buf, key: &Buf, out: &mut Buf, frames: usize) {
+            out.l[..frames].copy_from_slice(&input.l[..frames]);
+            out.r[..frames].copy_from_slice(&key.l[..frames]);
+        }
+    }
+
+    fn peaks(main_late: bool, key_late: bool) -> (Option<usize>, Option<usize>, usize) {
+        let mut g = GraphBuilder::new();
+        let node = g.add(Both);
+        for (late, key) in [(main_late, false), (key_late, true)] {
+            let mut from = g.add(Click(false));
+            if late {
+                let delay = g.add(Late {
+                    held: vec![0.0; 100].into(),
+                });
+                g.connect(from, delay);
+                from = delay;
+            }
+            if key {
+                g.connect_key(from, node);
+            } else {
+                g.connect(from, node);
+            }
+        }
+        let mut graph = g.compile(node, 64).unwrap();
+        let (mut l, mut r) = (Vec::new(), Vec::new());
+        for block in 0..4 {
+            let out = graph.process_at(block * 64, 64).unwrap();
+            l.extend_from_slice(&out.l[..64]);
+            r.extend_from_slice(&out.r[..64]);
+        }
+        let at = |v: &[f32]| v.iter().position(|&x| x > 0.5);
+        (at(&l), at(&r), graph.latency())
+    }
+
+    #[test]
+    fn input_and_sidechain_arrive_in_step() {
+        assert_eq!(peaks(false, false), (Some(0), Some(0), 0));
+        assert_eq!(peaks(false, true), (Some(100), Some(100), 100));
+        assert_eq!(peaks(true, false), (Some(100), Some(100), 100));
+    }
+
+    #[test]
+    fn a_loop_through_a_sidechain_is_refused() {
+        let mut g = GraphBuilder::new();
+        let a = g.add(Bus);
+        let b = g.add(Bus);
+        g.connect(a, b);
+        g.connect_key(b, a);
+        assert!(matches!(g.compile(b, 64), Err(GraphError::Cycle)));
     }
 }
 

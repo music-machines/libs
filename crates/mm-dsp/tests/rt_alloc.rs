@@ -59,3 +59,35 @@ fn eq_and_limiter_do_not_allocate_even_being_built() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn modulation_distortion_and_gate_do_not_allocate_while_processing() {
+    let mut chorus = Chorus::new(1.0, 0.5, 0.5, 48_000.0);
+    let mut flanger = Flanger::new(0.5, 0.8, 0.6, 0.5, 48_000.0);
+    let mut phaser = Phaser::new(0.5, 0.8, 0.6, 0.5, 48_000.0);
+    let allocations = mm_testing::count_allocations(|| {
+        let mut drive = Distortion::new(DistortionKind::Soft, 12.0, -6.0, 1.0, 48_000.0);
+        let mut gate = Gate::new(-30.0, 1.0, 20.0, 100.0, 60.0, 48_000.0);
+        for i in 0..100_000 {
+            if i % 512 == 0 {
+                let x = (i % 7) as f32 / 7.0;
+                chorus.set(1.0 + x, x, x);
+                flanger.set(1.0 + x, x, x * 0.9, x);
+                phaser.set(1.0 + x, x, x * 0.9, x);
+                drive.set(DistortionKind::Fold, x * 24.0, -3.0, x);
+                gate.set(-40.0 * x, 1.0, 10.0, 80.0, 60.0);
+            }
+            let (mut l, mut r) = chorus.tick(0.3, -0.3);
+            (l, r) = flanger.tick(l, r);
+            (l, r) = phaser.tick(l, r);
+            (l, r) = drive.tick(l, r);
+            gate.tick(l, r);
+        }
+        chorus.reset();
+        flanger.reset();
+        phaser.reset();
+        drive.reset();
+        gate.reset();
+    });
+    assert_eq!(allocations, 0);
+}
