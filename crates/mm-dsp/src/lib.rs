@@ -240,7 +240,14 @@ impl Compressor {
 
     #[inline]
     pub fn tick(&mut self, l: f32, r: f32) -> (f32, f32) {
-        let level_db = 20.0 * (l.abs().max(r.abs()) + 1e-9).log10();
+        self.tick_keyed(l, r, l, r)
+    }
+
+    /// Like [`Self::tick`], but the gain reduction follows the level of a
+    /// sidechain signal, `key_l` and `key_r`, instead of the input's own.
+    #[inline]
+    pub fn tick_keyed(&mut self, l: f32, r: f32, key_l: f32, key_r: f32) -> (f32, f32) {
+        let level_db = 20.0 * (key_l.abs().max(key_r.abs()) + 1e-9).log10();
         let target = (level_db - self.threshold_db).max(0.0) * self.slope;
         let c = if target > self.reduction_db {
             self.attack
@@ -255,6 +262,21 @@ impl Compressor {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_keyed_compressor_follows_its_key_only() {
+        let mut c = super::Compressor::new(-30.0, 10.0, 0.1, 5.0, 0.0, 48_000.0);
+        let mut quiet_key = 0.0;
+        for _ in 0..4800 {
+            quiet_key = c.tick_keyed(0.9, 0.9, 0.0, 0.0).0;
+        }
+        assert!((quiet_key - 0.9).abs() < 1e-4);
+        let mut loud_key = 0.0;
+        for _ in 0..4800 {
+            loud_key = c.tick_keyed(0.1, 0.1, 1.0, 1.0).0;
+        }
+        assert!(loud_key < 0.01, "{loud_key}");
+    }
+
     use super::*;
 
     #[test]

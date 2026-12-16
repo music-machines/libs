@@ -121,6 +121,8 @@ struct Shared {
     busy: AtomicBool,
     state: UnsafeCell<AudioState>,
     max_block: usize,
+    /// Whether the plugin has a sidechain input to fill.
+    sidechain: bool,
     /// Frames of delay added by crossing processes.
     pipeline: usize,
     offline: Option<Duration>,
@@ -174,6 +176,7 @@ impl Shared {
         state: &mut AudioState,
         in_l: &[f32],
         in_r: &[f32],
+        key: Option<(&[f32], &[f32])>,
         out_l: &mut [f32],
         out_r: &mut [f32],
     ) {
@@ -200,6 +203,18 @@ impl Shared {
             } else {
                 self.shm.write(Channel::InL, start, in_l);
                 self.shm.write(Channel::InR, start, in_r);
+                if self.sidechain {
+                    match key {
+                        Some((l, r)) => {
+                            self.shm.write(Channel::KeyL, start, l);
+                            self.shm.write(Channel::KeyR, start, r);
+                        }
+                        None => {
+                            self.shm.fill(Channel::KeyL, start, n);
+                            self.shm.fill(Channel::KeyR, start, n);
+                        }
+                    }
+                }
                 header.written.store(end, Ordering::Release);
                 shm::wake(&header.doorbell);
             }
@@ -277,6 +292,32 @@ pub struct PluginProcessor {
 impl PluginProcessor {
     /// Process one stereo block. All four slices must have the same length.
     pub fn process(&self, in_l: &[f32], in_r: &[f32], out_l: &mut [f32], out_r: &mut [f32]) {
+        self.run(in_l, in_r, None, out_l, out_r);
+    }
+
+    /// [`Self::process`] with a signal for the plugin's sidechain input, the
+    /// same length as the rest. A plugin without one ignores it.
+    pub fn process_keyed(
+        &self,
+        in_l: &[f32],
+        in_r: &[f32],
+        key_l: &[f32],
+        key_r: &[f32],
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
+        assert!(key_l.len() == out_l.len() && key_r.len() == out_l.len());
+        self.run(in_l, in_r, Some((key_l, key_r)), out_l, out_r);
+    }
+
+    fn run(
+        &self,
+        in_l: &[f32],
+        in_r: &[f32],
+        key: Option<(&[f32], &[f32])>,
+        out_l: &mut [f32],
+        out_r: &mut [f32],
+    ) {
         let n = out_l.len();
         assert!(in_l.len() == n && in_r.len() == n && out_r.len() == n);
         let shared = &*self.shared;
@@ -289,6 +330,7 @@ impl PluginProcessor {
                     state,
                     &in_l[at..end],
                     &in_r[at..end],
+                    key.map(|(l, r)| (&l[at..end], &r[at..end])),
                     &mut out_l[at..end],
                     &mut out_r[at..end],
                 );
@@ -523,6 +565,7 @@ impl Plugin {
                 dry_r: vec![0.0; dry],
             }),
             max_block: config.max_block,
+            sidechain: info.sidechain_inputs > 0,
             pipeline,
             offline,
         });

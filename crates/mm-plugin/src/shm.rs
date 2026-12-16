@@ -17,7 +17,7 @@ use memmap2::{MmapOptions, MmapRaw};
 use crate::types::PluginEvent;
 
 const MAGIC: u32 = 0x6d6d_706c;
-const VERSION: u32 = 3;
+const VERSION: u32 = 4;
 
 pub(crate) const EVENT_CAPACITY: usize = 4096;
 
@@ -126,7 +126,13 @@ pub(crate) enum Channel {
     InR = 1,
     OutL = 2,
     OutR = 3,
+    /// The sidechain input.
+    KeyL = 4,
+    KeyR = 5,
 }
+
+/// Audio arrays in the mapping, one per [`Channel`].
+const CHANNELS: usize = 6;
 
 pub(crate) struct Shm {
     map: MmapRaw,
@@ -135,7 +141,7 @@ pub(crate) struct Shm {
 
 fn bytes_for(capacity: usize) -> usize {
     std::mem::size_of::<Header>()
-        + capacity * 4 * std::mem::size_of::<f32>()
+        + capacity * CHANNELS * std::mem::size_of::<f32>()
         + EVENT_CAPACITY * std::mem::size_of::<RawEvent>()
 }
 
@@ -219,7 +225,7 @@ impl Shm {
     }
 
     fn audio(&self, channel: Channel) -> *mut f32 {
-        // SAFETY: the four arrays follow the header inside the mapping.
+        // SAFETY: the arrays follow the header inside the mapping.
         unsafe {
             self.map
                 .as_mut_ptr()
@@ -240,6 +246,16 @@ impl Shm {
         }
     }
 
+    /// Silence `n` frames of the ring from frame `at`.
+    pub fn fill(&self, channel: Channel, at: u64, n: usize) {
+        let base = self.audio(channel);
+        for i in 0..n {
+            let slot = (at as usize).wrapping_add(i) & (self.capacity - 1);
+            // SAFETY: as in `write`.
+            unsafe { base.add(slot).write(0.0) };
+        }
+    }
+
     /// Copy the ring from frame `at` into `dst`, with non-finite samples as 0.
     pub fn read(&self, channel: Channel, at: u64, dst: &mut [f32]) {
         let base = self.audio(channel);
@@ -256,7 +272,7 @@ impl Shm {
         // SAFETY: the event array follows the audio inside the mapping.
         unsafe {
             self.audio(Channel::InL)
-                .add(4 * self.capacity)
+                .add(CHANNELS * self.capacity)
                 .cast::<RawEvent>()
                 .add(index as usize % EVENT_CAPACITY)
         }

@@ -42,6 +42,10 @@ pub struct PluginInfo {
     pub audio_inputs: u32,
     /// Channels of the main audio output, 0 if it has none.
     pub audio_outputs: u32,
+    /// Channels of the sidechain input (the second audio input port), 0 if it
+    /// has none.
+    #[serde(default)]
+    pub sidechain_inputs: u32,
     pub note_input: bool,
     /// Frames of latency the plugin itself reports. `PluginProcessor::latency`
     /// adds what the process boundary costs.

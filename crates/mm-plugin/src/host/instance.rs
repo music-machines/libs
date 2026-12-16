@@ -252,6 +252,7 @@ impl Instance {
                 name,
                 audio_inputs: inputs.first().copied().unwrap_or(0),
                 audio_outputs: outputs.first().copied().unwrap_or(0),
+                sidechain_inputs: inputs.get(1).copied().unwrap_or(0),
                 note_input: notes.clap || notes.midi,
                 latency: 0,
                 tail: 0,
