@@ -464,7 +464,7 @@ mod tests {
     fn reset_repeats_the_same_output() {
         let mut p = Phaser::new(3.0, 0.8, 0.5, 0.5, SR);
         let mut f = Flanger::new(3.0, 0.8, 0.5, 0.5, SR);
-        let mut run = |p: &mut Phaser, f: &mut Flanger| -> Vec<(f32, f32)> {
+        let run = |p: &mut Phaser, f: &mut Flanger| -> Vec<(f32, f32)> {
             (0..4000)
                 .map(|i| {
                     let x = (i as f32 * 0.07).sin();

@@ -67,7 +67,7 @@ impl Distortion {
             DistortionKind::Soft => x.tanh(),
             DistortionKind::Hard => x.clamp(-1.0, 1.0),
             // A triangle wave that is the identity between -1 and 1.
-            DistortionKind::Fold => ((x + 1.0).rem_euclid(4.0) - 2.0).abs() * -1.0 + 1.0,
+            DistortionKind::Fold => 1.0 - ((x + 1.0).rem_euclid(4.0) - 2.0).abs(),
         };
         let run = |x: f32| x + (shape(x * self.drive) * self.output - x) * self.mix;
         (run(l), run(r))
@@ -80,7 +80,9 @@ mod tests {
     use DistortionKind::*;
 
     fn one(kind: DistortionKind, drive_db: f32, x: f32) -> f32 {
-        Distortion::new(kind, drive_db, 0.0, 1.0, 48_000.0).tick(x, x).0
+        Distortion::new(kind, drive_db, 0.0, 1.0, 48_000.0)
+            .tick(x, x)
+            .0
     }
 
     #[test]
