@@ -761,17 +761,35 @@ mod spectrum_tests {
         }
         assert_eq!(out.l[..512], input.l[..512]);
         assert!(handle.read().iter().any(|&v| v > -10.0));
+        handle.reset();
+        assert!(handle
+            .read()
+            .iter()
+            .all(|&v| v == mm_dsp::SPECTRUM_FLOOR_DB));
+        meter.process(&Buf::new(512), &mut out, 512);
+        assert!(handle
+            .read()
+            .iter()
+            .all(|&v| v == mm_dsp::SPECTRUM_FLOOR_DB));
     }
 }
 
 /// What a [`SpectrumMeter`] sees, shared with the thread that reads it.
 #[derive(Clone)]
-pub struct SpectrumHandle(Arc<[AtomicU32; mm_dsp::SPECTRUM_BANDS]>);
+pub struct SpectrumHandle(Arc<SpectrumShared>);
+
+struct SpectrumShared {
+    bands: [AtomicU32; mm_dsp::SPECTRUM_BANDS],
+    reset: AtomicBool,
+}
 
 impl Default for SpectrumHandle {
     fn default() -> Self {
         let floor = mm_dsp::SPECTRUM_FLOOR_DB.to_bits();
-        Self(Arc::new(std::array::from_fn(|_| AtomicU32::new(floor))))
+        Self(Arc::new(SpectrumShared {
+            bands: std::array::from_fn(|_| AtomicU32::new(floor)),
+            reset: AtomicBool::new(false),
+        }))
     }
 }
 
@@ -783,7 +801,17 @@ impl SpectrumHandle {
     /// The level of each band in dB below full scale, as of the last block:
     /// see [`mm_dsp::band_edges`] for where the bands are.
     pub fn read(&self) -> [f32; mm_dsp::SPECTRUM_BANDS] {
-        std::array::from_fn(|i| f32::from_bits(self.0[i].load(Ordering::Relaxed)))
+        std::array::from_fn(|i| f32::from_bits(self.0.bands[i].load(Ordering::Relaxed)))
+    }
+
+    /// Clear what the analyser has heard, and read as silent at once, even
+    /// while the graph is not running to notice.
+    pub fn reset(&self) {
+        self.0.reset.store(true, Ordering::Relaxed);
+        let floor = mm_dsp::SPECTRUM_FLOOR_DB.to_bits();
+        for slot in &self.0.bands {
+            slot.store(floor, Ordering::Relaxed);
+        }
     }
 }
 
@@ -807,9 +835,12 @@ impl Node for SpectrumMeter {
     fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
         out.l[..frames].copy_from_slice(&input.l[..frames]);
         out.r[..frames].copy_from_slice(&input.r[..frames]);
+        if self.handle.0.reset.swap(false, Ordering::Relaxed) {
+            self.spectrum.reset();
+        }
         self.spectrum
             .process(&input.l[..frames], &input.r[..frames]);
-        for (slot, level) in self.handle.0.iter().zip(self.spectrum.levels()) {
+        for (slot, level) in self.handle.0.bands.iter().zip(self.spectrum.levels()) {
             slot.store(level.to_bits(), Ordering::Relaxed);
         }
     }
