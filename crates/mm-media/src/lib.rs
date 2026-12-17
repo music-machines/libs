@@ -1,13 +1,12 @@
 //! Audio files: decoding into in-memory stereo clips, sample rate conversion,
 //! encoding, and a content-addressed asset store.
 //!
-//! First slice: whole files are decoded up front. Streaming from disk (so long
-//! files don't live in RAM) comes later; the `AudioClip` API is what graph
-//! nodes consume either way.
+//! Short files are decoded into an [`AudioClip`]. Long ones can stay on disk
+//! instead, see [`stream`]. Graph nodes read either through [`SampleSource`].
 
 use std::collections::HashMap;
 use std::fs::File;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use anyhow::{anyhow, Context, Result};
@@ -23,14 +22,17 @@ mod encode;
 mod progress;
 mod resample;
 mod store;
+pub mod stream;
 
 pub use encode::{
-    encode, encode_with, encode_with_progress, ExportOptions, FlacBits, Format, Mp3Quality, WavBits,
+    encode, encode_source, encode_with, encode_with_progress, ExportOptions, FlacBits, Format,
+    Mp3Quality, WavBits,
 };
 pub use mm_core::{AudioClip, SampleSource};
 pub use progress::{Cancelled, Progress};
 pub use resample::{resample, resample_with};
 pub use store::{AssetId, AssetStore};
+pub use stream::{Placement, Schedule, StreamCache, StreamFile, StreamWriter};
 
 /// A decoded file, plus what the stereo clip no longer shows.
 #[derive(Debug)]
@@ -60,6 +62,34 @@ pub fn load_limited_with(
     progress: &mut Progress,
 ) -> Result<Decoded> {
     let path = path.as_ref();
+    let (mut l, mut r) = (Vec::new(), Vec::new());
+    let decoded = decode_each(path, progress, &mut |_, a, b| {
+        l.extend_from_slice(a);
+        r.extend_from_slice(b);
+        if l.len() as u64 > max_frames {
+            return Err(anyhow!(
+                "{} is longer than the limit of {max_frames} frames",
+                path.display()
+            ));
+        }
+        Ok(())
+    })?;
+    Ok(Decoded {
+        clip: AudioClip {
+            sample_rate: decoded.0,
+            l,
+            r,
+        },
+        channels: decoded.1,
+    })
+}
+
+/// Takes the file's sample rate and the next run of its audio.
+type Packets<'a> = dyn FnMut(u32, &[f32], &[f32]) -> Result<()> + 'a;
+
+/// Decode `path` a packet at a time into `sink`. Returns the file's sample
+/// rate and channel count.
+fn decode_each(path: &Path, progress: &mut Progress, sink: &mut Packets) -> Result<(u32, usize)> {
     let file = File::open(path).with_context(|| format!("opening {}", path.display()))?;
     let mss = MediaSourceStream::new(Box::new(file), Default::default());
     let mut hint = Hint::new();
@@ -88,6 +118,7 @@ pub fn load_limited_with(
         symphonia::default::get_codecs().make(&track.codec_params, &DecoderOptions::default())?;
 
     let (mut l, mut r) = (Vec::new(), Vec::new());
+    let mut frames = 0u64;
     let mut channels = 0;
     let mut sbuf: Option<SampleBuffer<f32>> = None;
     loop {
@@ -109,17 +140,15 @@ pub fn load_limited_with(
                 });
                 sb.copy_interleaved_ref(decoded);
                 channels = channels.max(ch);
+                l.clear();
+                r.clear();
                 for frame in sb.samples().chunks(ch) {
                     l.push(frame[0]);
                     r.push(if ch > 1 { frame[1] } else { frame[0] });
                 }
-                if l.len() as u64 > max_frames {
-                    return Err(anyhow!(
-                        "{} is longer than the limit of {max_frames} frames",
-                        path.display()
-                    ));
-                }
-                let fraction = expected.map_or(0.0, |n| (l.len() as f64 / n as f64).min(1.0));
+                frames += l.len() as u64;
+                sink(sample_rate, &l, &r)?;
+                let fraction = expected.map_or(0.0, |n| (frames as f64 / n as f64).min(1.0));
                 if !progress(fraction as f32) {
                     return Err(Cancelled.into());
                 }
@@ -128,19 +157,75 @@ pub fn load_limited_with(
             Err(e) => return Err(e.into()),
         }
     }
-    if l.is_empty() {
+    if frames == 0 {
         return Err(anyhow!("{} contains no audio", path.display()));
     }
-    Ok(Decoded {
-        clip: AudioClip { sample_rate, l, r },
-        channels,
+    Ok((sample_rate, channels))
+}
+
+/// Audio decoded and at the rate it was asked for: in memory if it is short,
+/// in a cache file if not.
+pub enum Loaded {
+    Memory(AudioClip),
+    Disk(StreamFile),
+}
+
+/// Decode `path` and resample it to `sample_rate`. Audio longer than
+/// `over_frames` (counted at `sample_rate`) goes to an unnamed file in `dir` as
+/// it is decoded, so it is never all in memory.
+pub fn load_streaming(
+    path: impl AsRef<Path>,
+    sample_rate: u32,
+    over_frames: u64,
+    dir: &Path,
+) -> Result<Loaded> {
+    let mut clip = AudioClip {
+        sample_rate,
+        l: Vec::new(),
+        r: Vec::new(),
+    };
+    let mut disk: Option<StreamWriter> = None;
+    let mut keep = |l: &[f32], r: &[f32]| -> Result<()> {
+        if let Some(writer) = &mut disk {
+            return writer.push(l, r);
+        }
+        clip.l.extend_from_slice(l);
+        clip.r.extend_from_slice(r);
+        if clip.frames() as u64 > over_frames {
+            let mut writer = StreamWriter::create(dir, sample_rate)?;
+            writer.push(&clip.l, &clip.r)?;
+            (clip.l, clip.r) = (Vec::new(), Vec::new());
+            disk = Some(writer);
+        }
+        Ok(())
+    };
+    let mut converter: Option<resample::Converter> = None;
+    decode_each(path.as_ref(), &mut |_| true, &mut |rate, l, r| {
+        if converter.is_none() {
+            converter = Some(resample::Converter::new(rate, sample_rate)?);
+        }
+        let converter = converter.as_mut().expect("just made");
+        converter.push(l, r, &mut keep)
+    })?;
+    if let Some(converter) = converter {
+        converter.finish(&mut keep)?;
+    }
+    Ok(match disk {
+        Some(writer) => Loaded::Disk(writer.finish()?),
+        None => Loaded::Memory(clip),
     })
 }
 
-/// Decoded clips held in memory, keyed by a name the caller chooses.
-#[derive(Default)]
+/// Decoded audio, keyed by a name the caller chooses.
+///
+/// Everything is held in memory unless [`MediaLibrary::stream_over`] is used,
+/// after which long files stay on disk. Cloning is cheap: the audio is shared.
+#[derive(Clone, Default)]
 pub struct MediaLibrary {
     clips: HashMap<String, Arc<AudioClip>>,
+    disk: HashMap<String, Arc<StreamCache>>,
+    streaming: Option<(f64, PathBuf)>,
+    offline: bool,
 }
 
 impl MediaLibrary {
@@ -148,14 +233,99 @@ impl MediaLibrary {
         Self::default()
     }
 
+    /// From now on, keep files longer than `seconds` on disk, decoded into
+    /// unnamed files in `dir`.
+    pub fn stream_over(&mut self, seconds: f64, dir: impl Into<PathBuf>) {
+        self.streaming = Some((seconds, dir.into()));
+    }
+
+    /// The same audio for an offline render: sources read the disk directly,
+    /// blocking, so nothing is ever missing. Never play these live.
+    pub fn offline(&self) -> Self {
+        Self {
+            offline: true,
+            ..self.clone()
+        }
+    }
+
     pub fn insert(&mut self, key: impl Into<String>, clip: AudioClip) -> Arc<AudioClip> {
+        let key = key.into();
+        self.disk.remove(&key);
         let clip = Arc::new(clip);
-        self.clips.insert(key.into(), clip.clone());
+        self.clips.insert(key, clip.clone());
         clip
     }
 
+    /// The clip under `key`, if it is held in memory.
     pub fn get(&self, key: &str) -> Option<&Arc<AudioClip>> {
         self.clips.get(key)
+    }
+
+    pub fn contains(&self, key: &str) -> bool {
+        self.clips.contains_key(key) || self.disk.contains_key(key)
+    }
+
+    /// The page cache under `key`, if that audio is on disk.
+    pub fn cache(&self, key: &str) -> Option<&Arc<StreamCache>> {
+        self.disk.get(key)
+    }
+
+    /// Something to play `key` from, wherever it is kept.
+    pub fn source(&self, key: &str) -> Option<Arc<dyn SampleSource>> {
+        if let Some(clip) = self.clips.get(key) {
+            return Some(clip.clone());
+        }
+        let cache = self.disk.get(key)?;
+        Some(if self.offline {
+            cache.file().clone()
+        } else {
+            cache.clone()
+        })
+    }
+
+    pub fn sample_rate(&self, key: &str) -> Option<u32> {
+        match self.clips.get(key) {
+            Some(clip) => Some(clip.sample_rate),
+            None => Some(self.disk.get(key)?.file().sample_rate()),
+        }
+    }
+
+    pub fn frames(&self, key: &str) -> Option<u64> {
+        Some(self.source(key)?.frames())
+    }
+
+    pub fn seconds(&self, key: &str) -> Option<f64> {
+        Some(self.frames(key)? as f64 / f64::from(self.sample_rate(key)?))
+    }
+
+    /// The whole of `key` in memory, reading it in if it is on disk. For work
+    /// that needs all of the signal at once; drop it when that is done.
+    pub fn full(&self, key: &str) -> Option<Arc<AudioClip>> {
+        match self.clips.get(key) {
+            Some(clip) => Some(clip.clone()),
+            None => Some(Arc::new(self.disk.get(key)?.file().load().ok()?)),
+        }
+    }
+
+    /// The lowest and highest value of the two channels' average over
+    /// `frames` of `key`, for drawing waveforms. `None` if there is no audio
+    /// there. For audio on disk, long ranges come from a summary and may take
+    /// in up to 511 frames either side.
+    pub fn min_max(&self, key: &str, frames: std::ops::Range<u64>) -> Option<(f32, f32)> {
+        let Some(clip) = self.clips.get(key) else {
+            return self.disk.get(key)?.file().min_max(frames);
+        };
+        let end = (frames.end as usize).min(clip.frames());
+        let start = frames.start as usize;
+        if start >= end {
+            return None;
+        }
+        let mut out = (f32::MAX, f32::MIN);
+        for (l, r) in clip.l[start..end].iter().zip(&clip.r[start..end]) {
+            let v = (l + r) * 0.5;
+            out = (out.0.min(v), out.1.max(v));
+        }
+        Some(out)
     }
 
     /// Decode `path`, resample to `sample_rate`, and store it under `key`.
@@ -164,9 +334,26 @@ impl MediaLibrary {
         key: impl Into<String>,
         path: impl AsRef<Path>,
         sample_rate: u32,
-    ) -> Result<Arc<AudioClip>> {
-        let clip = resample(&load(path)?, sample_rate)?;
-        Ok(self.insert(key, clip))
+    ) -> Result<()> {
+        let key = key.into();
+        let loaded = match &self.streaming {
+            Some((seconds, dir)) => {
+                let over = (seconds * f64::from(sample_rate)) as u64;
+                load_streaming(path, sample_rate, over, dir)?
+            }
+            None => Loaded::Memory(resample(&load(path)?, sample_rate)?),
+        };
+        match loaded {
+            Loaded::Memory(clip) => {
+                self.insert(key, clip);
+            }
+            Loaded::Disk(file) => {
+                self.clips.remove(&key);
+                self.disk
+                    .insert(key, Arc::new(StreamCache::new(Arc::new(file))));
+            }
+        }
+        Ok(())
     }
 }
 
@@ -253,6 +440,24 @@ mod tests {
         assert_eq!(seen.last(), Some(&1.0));
         let error = load_limited_with(&p, u64::MAX, &mut |_| false).unwrap_err();
         assert!(error.is::<Cancelled>(), "{error}");
+    }
+
+    #[test]
+    fn a_long_file_stays_on_disk_and_reads_the_same() {
+        let (dir, p) = tmp("long.wav");
+        write_wav(&p, 44_100, 2, 120_000, |i, c| {
+            (i as f32 * 0.01 + c as f32).sin() * 0.4
+        });
+        let whole = resample(&load(&p).unwrap(), 48_000).unwrap();
+        let mut media = MediaLibrary::new();
+        media.stream_over(1.0, dir.join("cache"));
+        media.load_file("a", &p, 48_000).unwrap();
+        assert!(media.get("a").is_none() && media.contains("a"));
+        assert_eq!(media.frames("a"), Some(whole.frames() as u64));
+        assert_eq!(*media.full("a").unwrap(), whole);
+        media.stream_over(10.0, dir.join("cache"));
+        media.load_file("b", &p, 48_000).unwrap();
+        assert_eq!(**media.get("b").unwrap(), whole);
     }
 
     #[test]

@@ -24,80 +24,154 @@ pub fn resample_with(clip: &AudioClip, target: u32, progress: &mut Progress) -> 
         });
     }
     let frames = clip.frames();
-    let wanted = (frames as f64 * target as f64 / clip.sample_rate as f64).round() as usize;
-
-    let mut input = InterleavedOwned::<f32>::new(0.0, 2, frames);
-    for (i, (&l, &r)) in clip.l.iter().zip(&clip.r).enumerate() {
-        input.write_sample(0, i, &l);
-        input.write_sample(1, i, &r);
-    }
-    let (from, to) = (clip.sample_rate as usize, target as usize);
-    let mut resampler = Fft::<f32>::new(from, to, block_size(from, to), 2, FixedSync::Both)
-        .with_context(|| format!("cannot resample {from} Hz to {to} Hz"))?;
-    let block = resampler.input_frames_next();
-    // This is rubato's `process_all_into_buffer`, block by block so that it
-    // can report and stop. The filter's delay is skipped at the end.
-    let delay = resampler.output_delay();
-    let produced = (resampler.resample_ratio() * frames as f64).ceil() as usize;
-    let capacity =
-        resampler.process_all_needed_output_len(frames) + delay + resampler.output_frames_max();
-    let mut output = InterleavedOwned::<f32>::new(0.0, 2, capacity);
-    let mut at = Indexing {
-        input_offset: 0,
-        output_offset: 0,
-        active_channels_mask: None,
-        partial_len: None,
+    let mut out = AudioClip {
+        sample_rate: target,
+        l: Vec::new(),
+        r: Vec::new(),
     };
-    let mut step = |at: &mut Indexing| -> Result<()> {
-        let (taken, made) = resampler
-            .process_into_buffer(&input, &mut output, Some(at))
-            .context("resampling failed")?;
-        // A partial or empty block is the end of the input: the offset stays.
-        match at.partial_len {
-            None => at.input_offset += taken,
-            Some(_) => at.partial_len = Some(0),
-        }
-        at.output_offset += made;
-        let fraction = if at.partial_len.is_none() {
-            at.input_offset as f32 / frames as f32
-        } else {
-            1.0
-        };
-        if !progress(fraction) {
-            return Err(Cancelled.into());
-        }
+    let mut collect = |l: &[f32], r: &[f32]| {
+        out.l.extend_from_slice(l);
+        out.r.extend_from_slice(r);
         Ok(())
     };
-    // Every block takes the same number of frames (`FixedSync::Both`).
-    while frames - at.input_offset > block {
-        step(&mut at)?;
+    let mut converter = Converter::new(clip.sample_rate, target)?;
+    let block = converter.block();
+    let mut at = 0;
+    for (l, r) in clip.l.chunks(block).zip(clip.r.chunks(block)) {
+        converter.push(l, r, &mut collect)?;
+        at += l.len();
+        if at < frames && !progress(at as f32 / frames as f32) {
+            return Err(Cancelled.into());
+        }
     }
-    if at.input_offset < frames {
-        at.partial_len = Some(frames - at.input_offset);
-        step(&mut at)?;
+    converter.finish(&mut collect)?;
+    if !progress(1.0) {
+        return Err(Cancelled.into());
     }
-    // Then silence until the delayed tail is out.
-    at.partial_len = Some(0);
-    while at.output_offset < produced + delay {
-        step(&mut at)?;
+    Ok(out)
+}
+
+/// Takes converted audio as it is ready, one stereo run at a time.
+pub(crate) type Out<'a> = dyn FnMut(&[f32], &[f32]) -> Result<()> + 'a;
+
+/// [`resample`] for audio that arrives in pieces: push it in any lengths, then
+/// finish. The output is the same whatever the pieces, and memory does not
+/// grow with the length.
+pub(crate) struct Converter {
+    /// `None` when the rate stays as it is.
+    fft: Option<Fft<f32>>,
+    ratio: f64,
+    input: InterleavedOwned<f32>,
+    output: InterleavedOwned<f32>,
+    /// Frames waiting in `input`.
+    held: usize,
+    /// Frames pushed so far.
+    taken: u64,
+    /// Frames the resampler has made, its leading delay included.
+    made: u64,
+    /// Frames handed on.
+    given: u64,
+    l: Vec<f32>,
+    r: Vec<f32>,
+}
+
+impl Converter {
+    pub(crate) fn new(from: u32, to: u32) -> Result<Self> {
+        let fft = if from == to {
+            None
+        } else {
+            let (from, to) = (from as usize, to as usize);
+            Some(
+                Fft::<f32>::new(from, to, block_size(from, to), 2, FixedSync::Both)
+                    .with_context(|| format!("cannot resample {from} Hz to {to} Hz"))?,
+            )
+        };
+        let (block, most) = fft
+            .as_ref()
+            .map_or((0, 0), |f| (f.input_frames_next(), f.output_frames_max()));
+        Ok(Self {
+            ratio: fft.as_ref().map_or(1.0, |f| f.resample_ratio()),
+            fft,
+            input: InterleavedOwned::new(0.0, 2, block),
+            output: InterleavedOwned::new(0.0, 2, most),
+            held: 0,
+            taken: 0,
+            made: 0,
+            given: 0,
+            l: Vec::new(),
+            r: Vec::new(),
+        })
     }
 
-    let channel = |c: usize| -> Vec<f32> {
-        (0..wanted)
-            .map(|i| {
-                if i < produced {
-                    output.read_sample(c, delay + i).unwrap_or(0.0)
-                } else {
-                    0.0
-                }
-            })
-            .collect()
-    };
-    Ok(AudioClip {
-        sample_rate: target,
-        l: channel(0),
-        r: channel(1),
-    })
+    fn block(&self) -> usize {
+        self.fft
+            .as_ref()
+            .map_or(16 * 1024, |f| f.input_frames_next())
+    }
+
+    pub(crate) fn push(&mut self, l: &[f32], r: &[f32], out: &mut Out) -> Result<()> {
+        self.taken += l.len() as u64;
+        if self.fft.is_none() {
+            return out(l, r);
+        }
+        let block = self.block();
+        for (&l, &r) in l.iter().zip(r) {
+            // A full block waits for one more frame: the last block, full or
+            // not, is processed as the end of the input.
+            if self.held == block {
+                self.step(None, u64::MAX, out)?;
+            }
+            self.input.write_sample(0, self.held, &l);
+            self.input.write_sample(1, self.held, &r);
+            self.held += 1;
+        }
+        Ok(())
+    }
+
+    fn step(&mut self, partial: Option<usize>, limit: u64, out: &mut Out) -> Result<()> {
+        let fft = self.fft.as_mut().expect("only called when converting");
+        let delay = fft.output_delay() as u64;
+        let at = Indexing {
+            input_offset: 0,
+            output_offset: 0,
+            active_channels_mask: None,
+            partial_len: partial,
+        };
+        let (_, made) = fft
+            .process_into_buffer(&self.input, &mut self.output, Some(&at))
+            .context("resampling failed")?;
+        self.held = 0;
+        let skip = delay.saturating_sub(self.made).min(made as u64) as usize;
+        self.made += made as u64;
+        let n = ((made - skip) as u64).min(limit.saturating_sub(self.given)) as usize;
+        self.l.clear();
+        self.r.clear();
+        for i in skip..skip + n {
+            self.l.push(self.output.read_sample(0, i).unwrap_or(0.0));
+            self.r.push(self.output.read_sample(1, i).unwrap_or(0.0));
+        }
+        self.given += n as u64;
+        out(&self.l, &self.r)
+    }
+
+    /// Hand on the rest: the result has `round(frames * to / from)` frames.
+    pub(crate) fn finish(mut self, out: &mut Out) -> Result<()> {
+        let Some(fft) = &self.fft else { return Ok(()) };
+        if self.taken == 0 {
+            return Ok(());
+        }
+        let delay = fft.output_delay() as u64;
+        let wanted = (self.taken as f64 * self.ratio).round() as u64;
+        let produced = (self.ratio * self.taken as f64).ceil() as u64;
+        let limit = wanted.min(produced);
+        self.step(Some(self.held), limit, out)?;
+        // Then silence until the delayed tail is out.
+        while self.made < produced + delay {
+            self.step(Some(0), limit, out)?;
+        }
+        let pad = vec![0.0; wanted.saturating_sub(self.given) as usize];
+        out(&pad, &pad)
+    }
 }
 
 /// A block of about 1024 input frames that rubato will use as an even-sized FFT.
@@ -178,6 +252,26 @@ mod tests {
         })
         .unwrap_err();
         assert!(error.is::<Cancelled>() && calls == 3, "{error}");
+    }
+
+    #[test]
+    fn the_pieces_it_arrives_in_make_no_difference() {
+        let clip = tone(44_100, 440.0, 0.7);
+        let whole = resample(&clip, 48_000).unwrap();
+        for piece in [1, 977, 1152, 40_000] {
+            let (mut l, mut r) = (Vec::new(), Vec::new());
+            let mut collect = |a: &[f32], b: &[f32]| {
+                l.extend_from_slice(a);
+                r.extend_from_slice(b);
+                Ok(())
+            };
+            let mut c = Converter::new(44_100, 48_000).unwrap();
+            for (a, b) in clip.l.chunks(piece).zip(clip.r.chunks(piece)) {
+                c.push(a, b, &mut collect).unwrap();
+            }
+            c.finish(&mut collect).unwrap();
+            assert!(l == whole.l && r == whole.r, "pieces of {piece}");
+        }
     }
 
     #[test]

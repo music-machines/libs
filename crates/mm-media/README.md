@@ -76,3 +76,12 @@ A complete program is in [`examples/convert.rs`](examples/convert.rs).
   input and never reads the source file. MP3, Ogg and Opus output need its
   `libmp3lame`, `libvorbis` and `libopus` encoders. If you distribute `ffmpeg`, check the
   license of your build.
+
+## Long files
+
+`MediaLibrary::stream_over(seconds, dir)` keeps files longer than `seconds` on
+disk: they are decoded and resampled into an unnamed file in `dir` as they are
+read, so they are never whole in memory. `MediaLibrary::source` gives something
+to play either kind from. For live playback that is a `StreamCache`, which the
+audio thread reads without blocking; keep it filled from another thread with a
+`Schedule`. For offline renders, take the source from `MediaLibrary::offline`.

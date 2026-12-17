@@ -10,7 +10,7 @@ use std::path::Path;
 use std::process::{ChildStdin, Command, Stdio};
 
 use anyhow::{anyhow, bail, Context, Result};
-use mm_core::AudioClip;
+use mm_core::{AudioClip, SampleSource};
 
 use crate::{Cancelled, Progress};
 
@@ -205,6 +205,26 @@ pub fn encode_with_progress(
     ffmpeg: &Path,
     progress: &mut Progress,
 ) -> Result<()> {
+    let rate = clip.sample_rate;
+    encode_source(
+        clip, rate, channels, format, options, dest, ffmpeg, progress,
+    )
+}
+
+/// Like [`encode_with_progress`], reading the audio from any source, so it
+/// need not be in memory: a [`crate::StreamFile`], say. The source is read on
+/// this thread and may block.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_source(
+    source: &dyn SampleSource,
+    sample_rate: u32,
+    channels: u16,
+    format: Format,
+    options: &ExportOptions,
+    dest: &Path,
+    ffmpeg: &Path,
+    progress: &mut Progress,
+) -> Result<()> {
     if !(1..=2).contains(&channels) {
         bail!("can only write mono or stereo, not {channels} channels");
     }
@@ -215,7 +235,7 @@ pub fn encode_with_progress(
 
     let mut child = Command::new(ffmpeg)
         .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-y"])
-        .args(["-f", "f32le", "-ar", &clip.sample_rate.to_string()])
+        .args(["-f", "f32le", "-ar", &sample_rate.to_string()])
         .args(["-ac", &channels.to_string(), "-i", "pipe:0"])
         .args(format_args)
         .arg(target)
@@ -234,7 +254,7 @@ pub fn encode_with_progress(
             let mut why = Vec::new();
             stderr.read_to_end(&mut why).map(|_| why)
         });
-        let fed = feed(clip, channels, stdin, progress);
+        let fed = feed(source, channels, stdin, progress);
         // Kill before waiting: a cancelled encode should not finish the file.
         if matches!(&fed, Ok(false)) {
             let _ = child.kill();
@@ -257,22 +277,30 @@ pub fn encode_with_progress(
 /// Write the samples to ffmpeg, closing its input at the end. Resolves false if
 /// `progress` called a halt.
 fn feed(
-    clip: &AudioClip,
+    source: &dyn SampleSource,
     channels: u16,
     stdin: ChildStdin,
     progress: &mut Progress,
 ) -> std::io::Result<bool> {
     let mut w = BufWriter::new(stdin);
-    for (i, (&l, &r)) in clip.l.iter().zip(&clip.r).enumerate() {
-        if i % REPORT_FRAMES == 0 && !progress(i as f32 / clip.l.len() as f32) {
+    let frames = source.frames();
+    let (mut left, mut right) = (vec![0.0; REPORT_FRAMES], vec![0.0; REPORT_FRAMES]);
+    let mut at = 0;
+    while at < frames {
+        if !progress((at as f64 / frames as f64) as f32) {
             return Ok(false);
         }
-        if channels == 1 {
-            w.write_all(&((l + r) * 0.5).to_le_bytes())?;
-        } else {
-            w.write_all(&l.to_le_bytes())?;
-            w.write_all(&r.to_le_bytes())?;
+        let n = (frames - at).min(REPORT_FRAMES as u64) as usize;
+        source.read(at, &mut left[..n], &mut right[..n]);
+        for (&l, &r) in left[..n].iter().zip(&right[..n]) {
+            if channels == 1 {
+                w.write_all(&((l + r) * 0.5).to_le_bytes())?;
+            } else {
+                w.write_all(&l.to_le_bytes())?;
+                w.write_all(&r.to_le_bytes())?;
+            }
         }
+        at += n as u64;
     }
     w.flush()?;
     Ok(progress(1.0))
