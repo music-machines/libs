@@ -453,7 +453,7 @@ mod tests {
         // A quarter of the sample rate, 45 degrees in: every sample is 0.707 of the peak.
         let x = sine(12_000.0, 0.0, 1.0, 48_000, PI / 4.0);
         let sample_peak = x.iter().fold(0.0f32, |a, b| a.max(b.abs()));
-        assert!((sample_peak - 0.7071).abs() < 0.001);
+        assert!((sample_peak - std::f32::consts::FRAC_1_SQRT_2).abs() < 0.001);
         let m = Loudness::measure(&x, &x, 48_000);
         assert!((m.true_peak_db()).abs() < 0.2, "{}", m.true_peak_db());
         // And a plain sine, whose peak is on or near a sample.
