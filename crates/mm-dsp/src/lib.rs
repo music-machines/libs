@@ -78,6 +78,8 @@ pub enum FilterKind {
     Peak,
     LowShelf,
     HighShelf,
+    /// Takes out a narrow band around the centre frequency; `q` sets how narrow.
+    Notch,
 }
 
 /// Second-order IIR filter (RBJ cookbook), transposed direct form II.
@@ -118,6 +120,7 @@ impl Biquad {
                 -2.0 * cos,
                 1.0 - alpha,
             ),
+            FilterKind::Notch => (1.0, -2.0 * cos, 1.0, 1.0 + alpha, -2.0 * cos, 1.0 - alpha),
             FilterKind::Peak => (
                 1.0 + alpha * a,
                 -2.0 * cos,
@@ -281,6 +284,18 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_notch_removes_its_frequency_and_leaves_the_rest() {
+        let sr = 48_000.0;
+        let filter = Biquad::new(FilterKind::Notch, 1000.0, 5.0, 0.0, sr);
+        assert!(filter.response_db(1000.0, sr) < -60.0);
+        assert!(filter.response_db(100.0, sr).abs() < 0.1);
+        assert!(filter.response_db(10_000.0, sr).abs() < 0.1);
+        // Narrower with a higher q.
+        let wide = Biquad::new(FilterKind::Notch, 1000.0, 1.0, 0.0, sr);
+        assert!(wide.response_db(1200.0, sr) < filter.response_db(1200.0, sr));
+    }
 
     #[test]
     fn sine_stays_in_range_and_wraps() {
