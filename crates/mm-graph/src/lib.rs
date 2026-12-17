@@ -693,9 +693,15 @@ impl LoudnessHandle {
         }
     }
 
-    /// Have the meter start the integrated loudness and the true peak over.
+    /// Have the meter start over, and read as silent at once, even while the
+    /// graph is not running to notice.
     pub fn reset(&self) {
         self.0.reset.store(true, Ordering::Relaxed);
+        let silent = f32::NEG_INFINITY.to_bits();
+        for a in [&self.0.momentary, &self.0.short_term, &self.0.integrated] {
+            a.store(silent, Ordering::Relaxed);
+        }
+        self.0.true_peak.store(0, Ordering::Relaxed);
     }
 }
 
@@ -858,6 +864,7 @@ mod loudness_tests {
         assert!((r.integrated + 23.0).abs() < 0.1, "{r:?}");
         assert!((r.true_peak - a).abs() < 0.01, "{r:?}");
         handle.reset();
+        assert_eq!(handle.read().integrated, f32::NEG_INFINITY, "at once");
         meter.process(&input, &mut out, n);
         assert_eq!(handle.read().integrated, f32::NEG_INFINITY);
     }
