@@ -175,3 +175,16 @@ fn convolution_does_not_allocate_while_processing_or_retuning() {
     assert_eq!(allocations, 0);
     assert!(l.iter().all(|v| v.is_finite()));
 }
+
+#[test]
+fn the_spectrum_analyser_does_not_allocate_while_analysing() {
+    let mut s = Spectrum::new(48_000);
+    let x: Vec<f32> = (0..512).map(|i| (i as f32 * 0.07).sin() * 0.4).collect();
+    let allocations = mm_testing::count_allocations(|| {
+        for _ in 0..400 {
+            s.process(&x, &x);
+        }
+        s.reset();
+    });
+    assert_eq!(allocations, 0);
+}

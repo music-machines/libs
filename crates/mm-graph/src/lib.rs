@@ -739,6 +739,83 @@ impl Node for LoudnessMeter {
 }
 
 #[cfg(test)]
+mod spectrum_tests {
+    use super::*;
+
+    #[test]
+    fn the_meter_passes_audio_and_publishes_the_bands() {
+        let handle = SpectrumHandle::new();
+        assert!(handle
+            .read()
+            .iter()
+            .all(|&v| v == mm_dsp::SPECTRUM_FLOOR_DB));
+        let mut meter = SpectrumMeter::new(handle.clone(), 48_000);
+        let mut input = Buf::new(512);
+        for i in 0..512 {
+            input.l[i] = 0.5 * (std::f32::consts::TAU * 1000.0 * i as f32 / 48_000.0).sin();
+            input.r[i] = input.l[i];
+        }
+        let mut out = Buf::new(512);
+        for _ in 0..8 {
+            meter.process(&input, &mut out, 512);
+        }
+        assert_eq!(out.l[..512], input.l[..512]);
+        assert!(handle.read().iter().any(|&v| v > -10.0));
+    }
+}
+
+/// What a [`SpectrumMeter`] sees, shared with the thread that reads it.
+#[derive(Clone)]
+pub struct SpectrumHandle(Arc<[AtomicU32; mm_dsp::SPECTRUM_BANDS]>);
+
+impl Default for SpectrumHandle {
+    fn default() -> Self {
+        let floor = mm_dsp::SPECTRUM_FLOOR_DB.to_bits();
+        Self(Arc::new(std::array::from_fn(|_| AtomicU32::new(floor))))
+    }
+}
+
+impl SpectrumHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The level of each band in dB below full scale, as of the last block:
+    /// see [`mm_dsp::band_edges`] for where the bands are.
+    pub fn read(&self) -> [f32; mm_dsp::SPECTRUM_BANDS] {
+        std::array::from_fn(|i| f32::from_bits(self.0[i].load(Ordering::Relaxed)))
+    }
+}
+
+/// Passes audio through unchanged while analysing its spectrum: see [`mm_dsp::Spectrum`].
+/// Build it off the audio thread; it allocates once.
+pub struct SpectrumMeter {
+    spectrum: mm_dsp::Spectrum,
+    handle: SpectrumHandle,
+}
+
+impl SpectrumMeter {
+    pub fn new(handle: SpectrumHandle, sample_rate: u32) -> Self {
+        Self {
+            spectrum: mm_dsp::Spectrum::new(sample_rate),
+            handle,
+        }
+    }
+}
+
+impl Node for SpectrumMeter {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        out.l[..frames].copy_from_slice(&input.l[..frames]);
+        out.r[..frames].copy_from_slice(&input.r[..frames]);
+        self.spectrum
+            .process(&input.l[..frames], &input.r[..frames]);
+        for (slot, level) in self.handle.0.iter().zip(self.spectrum.levels()) {
+            slot.store(level.to_bits(), Ordering::Relaxed);
+        }
+    }
+}
+
+#[cfg(test)]
 mod key_tests {
     use super::*;
 

@@ -15,6 +15,7 @@
 //! - [`Gate`], a stereo-linked noise gate
 //! - [`Loudness`], momentary, short-term and integrated LUFS and true peak (BS.1770, R128)
 //! - [`Dither`], rounding to fewer bits with no dither, triangular or noise-shaped noise
+//! - [`Spectrum`], the level of a signal in 64 log-spaced bands, for drawing
 //! - [`click_sample`], the metronome click
 //!
 //! Types that own buffers ([`Delay`], [`Reverb`], [`Chorus`], [`Flanger`], [`Convolver`]) allocate once in `new`, so
@@ -35,6 +36,7 @@ mod modulation;
 mod multiband;
 mod pan;
 mod reverb;
+mod spectrum;
 
 pub use click::{click_sample, CLICK_SECS};
 pub use convolution::{
@@ -53,6 +55,7 @@ pub use modulation::{Chorus, Flanger, Phaser};
 pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
+pub use spectrum::{band_edges, Spectrum, BANDS as SPECTRUM_BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB};
 
 /// Phase-accumulating sine oscillator.
 pub struct Sine {
