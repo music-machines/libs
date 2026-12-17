@@ -12,6 +12,7 @@
 //! - [`Distortion`], saturation, clipping and fold-back
 //! - [`Gate`], a stereo-linked noise gate
 //! - [`Loudness`], momentary, short-term and integrated LUFS and true peak (BS.1770, R128)
+//! - [`Dither`], rounding to fewer bits with no dither, triangular or noise-shaped noise
 //! - [`click_sample`], the metronome click
 //!
 //! Types that own buffers ([`Delay`], [`Reverb`], [`Chorus`], [`Flanger`]) allocate once in `new`, so
@@ -21,6 +22,7 @@
 mod click;
 mod delay;
 mod distortion;
+mod dither;
 mod eq;
 mod gate;
 mod limiter;
@@ -32,6 +34,7 @@ mod reverb;
 pub use click::{click_sample, CLICK_SECS};
 pub use delay::{Delay, MAX_DELAY_MS};
 pub use distortion::{Distortion, DistortionKind};
+pub use dither::{Dither, DitherKind};
 pub use eq::{ChannelEq, EqBand, EQ_BANDS, EQ_KINDS};
 pub use gate::Gate;
 pub use limiter::Limiter;

@@ -105,3 +105,21 @@ fn the_loudness_meter_does_not_allocate_while_measuring() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn dither_does_not_allocate_while_quantising() {
+    for kind in [
+        DitherKind::None,
+        DitherKind::Triangular,
+        DitherKind::NoiseShaped,
+    ] {
+        let mut d = Dither::new(kind, 16);
+        let allocations = mm_testing::count_allocations(|| {
+            for i in 0..100_000 {
+                let x = (i as f32 * 0.01).sin() * 0.5;
+                let _ = d.quantise(i & 1, x);
+            }
+        });
+        assert_eq!(allocations, 0, "{kind:?}");
+    }
+}
