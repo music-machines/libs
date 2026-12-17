@@ -169,6 +169,8 @@ pub struct Loudness {
     done: usize,
     /// Per bin: how many gating blocks, and their energy added.
     bins: Box<[(u32, f64)]>,
+    /// [`Loudness::integrated`], worked out when a block is added to the histogram.
+    integrated: f32,
     true_peak: f32,
     momentary_max: f64,
     short_term_max: f64,
@@ -188,6 +190,7 @@ impl Loudness {
             steps: [0.0; SHORT_STEPS],
             done: 0,
             bins: vec![(0, 0.0); BINS].into_boxed_slice(),
+            integrated: f32::NEG_INFINITY,
             true_peak: 0.0,
             momentary_max: 0.0,
             short_term_max: 0.0,
@@ -207,6 +210,7 @@ impl Loudness {
         self.steps = [0.0; SHORT_STEPS];
         self.done = 0;
         self.bins.fill((0, 0.0));
+        self.integrated = f32::NEG_INFINITY;
         self.true_peak = 0.0;
         self.momentary_max = 0.0;
         self.short_term_max = 0.0;
@@ -246,6 +250,7 @@ impl Loudness {
                 let bin = (((loud - ABSOLUTE_GATE) / BIN_LU) as usize).min(BINS - 1);
                 self.bins[bin].0 += 1;
                 self.bins[bin].1 += e;
+                self.integrated = self.gated();
             }
         }
         if self.done >= SHORT_STEPS {
@@ -278,6 +283,10 @@ impl Loudness {
     /// Everything since the start or [`Loudness::reset`], gated, in LUFS. Reads
     /// negative infinity until there is a block louder than the gates.
     pub fn integrated(&self) -> f32 {
+        self.integrated
+    }
+
+    fn gated(&self) -> f32 {
         let (mut count, mut energy) = (0u64, 0.0f64);
         for &(n, e) in self.bins.iter() {
             count += u64::from(n);

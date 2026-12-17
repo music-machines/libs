@@ -643,6 +643,95 @@ impl Node for PeakMeter {
     }
 }
 
+/// What a [`LoudnessMeter`] has measured, shared with the thread that reads it.
+#[derive(Clone)]
+pub struct LoudnessHandle(Arc<LoudnessShared>);
+
+struct LoudnessShared {
+    momentary: AtomicU32,
+    short_term: AtomicU32,
+    integrated: AtomicU32,
+    true_peak: AtomicU32,
+    reset: AtomicBool,
+}
+
+/// A reading of a [`LoudnessHandle`]: LUFS (negative infinity when silent) and the linear true peak.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LoudnessReading {
+    pub momentary: f32,
+    pub short_term: f32,
+    pub integrated: f32,
+    pub true_peak: f32,
+}
+
+impl Default for LoudnessHandle {
+    fn default() -> Self {
+        let silent = f32::NEG_INFINITY.to_bits();
+        Self(Arc::new(LoudnessShared {
+            momentary: AtomicU32::new(silent),
+            short_term: AtomicU32::new(silent),
+            integrated: AtomicU32::new(silent),
+            true_peak: AtomicU32::new(0),
+            reset: AtomicBool::new(false),
+        }))
+    }
+}
+
+impl LoudnessHandle {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// What was measured up to the last block.
+    pub fn read(&self) -> LoudnessReading {
+        let f = |a: &AtomicU32| f32::from_bits(a.load(Ordering::Relaxed));
+        LoudnessReading {
+            momentary: f(&self.0.momentary),
+            short_term: f(&self.0.short_term),
+            integrated: f(&self.0.integrated),
+            true_peak: f(&self.0.true_peak),
+        }
+    }
+
+    /// Have the meter start the integrated loudness and the true peak over.
+    pub fn reset(&self) {
+        self.0.reset.store(true, Ordering::Relaxed);
+    }
+}
+
+/// Passes audio through unchanged while measuring its loudness: see [`mm_dsp::Loudness`].
+/// Build it off the audio thread; it allocates once.
+pub struct LoudnessMeter {
+    meter: mm_dsp::Loudness,
+    handle: LoudnessHandle,
+}
+
+impl LoudnessMeter {
+    pub fn new(handle: LoudnessHandle, sample_rate: u32) -> Self {
+        Self {
+            meter: mm_dsp::Loudness::new(sample_rate),
+            handle,
+        }
+    }
+}
+
+impl Node for LoudnessMeter {
+    fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
+        out.l[..frames].copy_from_slice(&input.l[..frames]);
+        out.r[..frames].copy_from_slice(&input.r[..frames]);
+        let shared = &self.handle.0;
+        if shared.reset.swap(false, Ordering::Relaxed) {
+            self.meter.reset();
+        }
+        self.meter.process(&input.l[..frames], &input.r[..frames]);
+        let put = |a: &AtomicU32, x: f32| a.store(x.to_bits(), Ordering::Relaxed);
+        put(&shared.momentary, self.meter.momentary());
+        put(&shared.short_term, self.meter.short_term());
+        put(&shared.integrated, self.meter.integrated());
+        put(&shared.true_peak, self.meter.true_peak());
+    }
+}
+
 #[cfg(test)]
 mod key_tests {
     use super::*;
@@ -739,3 +828,37 @@ mod key_tests {
 #[cfg(doctest)]
 #[doc = include_str!("../README.md")]
 struct Readme;
+
+#[cfg(test)]
+mod loudness_tests {
+    use super::*;
+
+    #[test]
+    fn a_loudness_meter_passes_audio_and_reports_what_it_heard() {
+        let handle = LoudnessHandle::new();
+        let mut meter = LoudnessMeter::new(handle.clone(), 48_000);
+        assert_eq!(handle.read().integrated, f32::NEG_INFINITY);
+        let n = 480;
+        let mut input = Buf::new(n);
+        let a = 10f32.powf(-23.0 / 20.0);
+        let mut out = Buf::new(n);
+        let mut at = 0usize;
+        for _ in 0..(48_000 * 6 / n) {
+            for i in 0..n {
+                let x = a * (std::f32::consts::TAU * 997.0 * (at + i) as f32 / 48_000.0).sin();
+                (input.l[i], input.r[i]) = (x, x);
+            }
+            at += n;
+            meter.process(&input, &mut out, n);
+            assert_eq!(out.l, input.l);
+        }
+        let r = handle.read();
+        assert!((r.momentary + 23.0).abs() < 0.1, "{r:?}");
+        assert!((r.short_term + 23.0).abs() < 0.1, "{r:?}");
+        assert!((r.integrated + 23.0).abs() < 0.1, "{r:?}");
+        assert!((r.true_peak - a).abs() < 0.01, "{r:?}");
+        handle.reset();
+        meter.process(&input, &mut out, n);
+        assert_eq!(handle.read().integrated, f32::NEG_INFINITY);
+    }
+}
