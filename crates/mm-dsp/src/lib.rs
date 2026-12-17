@@ -10,17 +10,19 @@
 //! - [`Panner`] and [`balance_gains`], a stereo balance with click-free changes
 //! - [`Chorus`], [`Flanger`] and [`Phaser`], stereo modulation effects
 //! - [`Distortion`], saturation, clipping and fold-back
+//! - [`Convolver`] and [`ConvolutionReverb`], partitioned FFT convolution with a reported delay
 //! - [`Multiband`], a three-band compressor, and [`DeEsser`]
 //! - [`Gate`], a stereo-linked noise gate
 //! - [`Loudness`], momentary, short-term and integrated LUFS and true peak (BS.1770, R128)
 //! - [`Dither`], rounding to fewer bits with no dither, triangular or noise-shaped noise
 //! - [`click_sample`], the metronome click
 //!
-//! Types that own buffers ([`Delay`], [`Reverb`], [`Chorus`], [`Flanger`]) allocate once in `new`, so
+//! Types that own buffers ([`Delay`], [`Reverb`], [`Chorus`], [`Flanger`], [`Convolver`]) allocate once in `new`, so
 //! build them off the audio thread. Everything after that, including changing
 //! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
 
 mod click;
+mod convolution;
 mod deesser;
 mod delay;
 mod distortion;
@@ -35,6 +37,10 @@ mod pan;
 mod reverb;
 
 pub use click::{click_sample, CLICK_SECS};
+pub use convolution::{
+    normalising_gain as ir_normalising_gain, ConvolutionReverb, Convolver, MAX_IR_FRAMES,
+    MAX_PRE_DELAY_SECS,
+};
 pub use deesser::DeEsser;
 pub use delay::{Delay, MAX_DELAY_MS};
 pub use distortion::{Distortion, DistortionKind};

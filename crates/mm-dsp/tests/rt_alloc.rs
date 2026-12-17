@@ -154,3 +154,24 @@ fn multiband_and_de_esser_do_not_allocate_while_processing_or_retuning() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn convolution_does_not_allocate_while_processing_or_retuning() {
+    let ir: Vec<f32> = (0..24_000)
+        .map(|i| ((i * 7919) % 1000) as f32 / 1000.0 - 0.5)
+        .collect();
+    let mut rev = ConvolutionReverb::new(256, &ir, &ir, 0.1, 0.4, 10.0, 48_000.0);
+    let mut l = vec![0.25f32; 1000];
+    let mut r = vec![-0.25f32; 1000];
+    let allocations = mm_testing::count_allocations(|| {
+        for block in 0..200 {
+            rev.set((block % 10) as f32 / 10.0, (block % 50) as f32);
+            l.fill(0.25);
+            r.fill(-0.25);
+            rev.process(&mut l, &mut r);
+        }
+        rev.reset();
+    });
+    assert_eq!(allocations, 0);
+    assert!(l.iter().all(|v| v.is_finite()));
+}
