@@ -123,7 +123,7 @@ mod tests {
             }
         }
         let db = |p: f64| 10.0 * (p / (n / 2) as f64 * 2.0).log10() as f32;
-        (db(p_lo) as f32, db(p_hi) as f32)
+        (db(p_lo), db(p_hi))
     }
 
     #[test]
