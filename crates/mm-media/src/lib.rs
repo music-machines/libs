@@ -32,7 +32,7 @@ pub use encode::{
 pub use mm_core::{AudioClip, SampleSource};
 pub use progress::{Cancelled, Progress};
 pub use resample::{resample, resample_with};
-pub use shape::{measure_loudness, Gain};
+pub use shape::{measure_loudness, Gain, Quantised};
 pub use store::{AssetId, AssetStore};
 pub use stream::{Placement, Schedule, StreamCache, StreamFile, StreamWriter};
 
