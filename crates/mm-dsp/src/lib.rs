@@ -10,6 +10,7 @@
 //! - [`Panner`] and [`balance_gains`], a stereo balance with click-free changes
 //! - [`Chorus`], [`Flanger`] and [`Phaser`], stereo modulation effects
 //! - [`Distortion`], saturation, clipping and fold-back
+//! - [`Multiband`], a three-band compressor, and [`DeEsser`]
 //! - [`Gate`], a stereo-linked noise gate
 //! - [`Loudness`], momentary, short-term and integrated LUFS and true peak (BS.1770, R128)
 //! - [`Dither`], rounding to fewer bits with no dither, triangular or noise-shaped noise
@@ -20,6 +21,7 @@
 //! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
 
 mod click;
+mod deesser;
 mod delay;
 mod distortion;
 mod dither;
@@ -28,10 +30,12 @@ mod gate;
 mod limiter;
 mod loudness;
 mod modulation;
+mod multiband;
 mod pan;
 mod reverb;
 
 pub use click::{click_sample, CLICK_SECS};
+pub use deesser::DeEsser;
 pub use delay::{Delay, MAX_DELAY_MS};
 pub use distortion::{Distortion, DistortionKind};
 pub use dither::{Dither, DitherKind};
@@ -40,6 +44,7 @@ pub use gate::Gate;
 pub use limiter::Limiter;
 pub use loudness::{normalising_gain_db, Loudness, Measurement};
 pub use modulation::{Chorus, Flanger, Phaser};
+pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
 

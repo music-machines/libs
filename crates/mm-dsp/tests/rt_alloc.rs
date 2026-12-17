@@ -123,3 +123,34 @@ fn dither_does_not_allocate_while_quantising() {
         assert_eq!(allocations, 0, "{kind:?}");
     }
 }
+
+#[test]
+fn multiband_and_de_esser_do_not_allocate_while_processing_or_retuning() {
+    let band = |t: f32| BandSettings {
+        threshold_db: t,
+        ratio: 4.0,
+        attack_ms: 5.0,
+        release_ms: 80.0,
+        makeup_db: 1.0,
+    };
+    let mut m = Multiband::new(200.0, 3_000.0, &[band(-30.0); 3], 48_000.0);
+    let mut d = DeEsser::new(6_000.0, -30.0, 4.0, 12.0, 48_000.0);
+    let allocations = mm_testing::count_allocations(|| {
+        for block in 0..400 {
+            m.set(
+                150.0 + block as f32,
+                2_500.0 + block as f32,
+                &[band(-20.0 - (block % 10) as f32); 3],
+            );
+            d.set(5_000.0 + block as f32, -40.0, 6.0, 18.0);
+            for i in 0..512 {
+                let x = ((block * 512 + i) as f32 * 0.05).sin() * 0.5;
+                let (a, b) = m.tick(x, -x);
+                let _ = d.tick(a, b);
+            }
+        }
+        m.reset();
+        d.reset();
+    });
+    assert_eq!(allocations, 0);
+}
