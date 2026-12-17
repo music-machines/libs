@@ -8,6 +8,7 @@ description = "Audio decoding, resampling, ffmpeg export and a content-addressed
 
 [dependencies]
 mm-core.workspace = true
+mm-dsp = { path = "../mm-dsp" }
 anyhow.workspace = true
 blake3 = "1.8.7"
 rubato = "5.1.0"

@@ -863,6 +863,7 @@ dependencies = [
  "blake3",
  "hound",
  "mm-core",
+ "mm-dsp",
  "mm-testdir",
  "rubato",
  "symphonia",
