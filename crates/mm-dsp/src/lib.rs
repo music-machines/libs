@@ -11,6 +11,7 @@
 //! - [`Chorus`], [`Flanger`] and [`Phaser`], stereo modulation effects
 //! - [`Distortion`], saturation, clipping and fold-back
 //! - [`Gate`], a stereo-linked noise gate
+//! - [`Loudness`], momentary, short-term and integrated LUFS and true peak (BS.1770, R128)
 //! - [`click_sample`], the metronome click
 //!
 //! Types that own buffers ([`Delay`], [`Reverb`], [`Chorus`], [`Flanger`]) allocate once in `new`, so
@@ -23,6 +24,7 @@ mod distortion;
 mod eq;
 mod gate;
 mod limiter;
+mod loudness;
 mod modulation;
 mod pan;
 mod reverb;
@@ -33,6 +35,7 @@ pub use distortion::{Distortion, DistortionKind};
 pub use eq::{ChannelEq, EqBand, EQ_BANDS, EQ_KINDS};
 pub use gate::Gate;
 pub use limiter::Limiter;
+pub use loudness::{normalising_gain_db, Loudness, Measurement};
 pub use modulation::{Chorus, Flanger, Phaser};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;

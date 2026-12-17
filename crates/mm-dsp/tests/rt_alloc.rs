@@ -91,3 +91,17 @@ fn modulation_distortion_and_gate_do_not_allocate_while_processing() {
     });
     assert_eq!(allocations, 0);
 }
+
+#[test]
+fn the_loudness_meter_does_not_allocate_while_measuring() {
+    let mut meter = Loudness::new(48_000);
+    let (l, r) = ([0.25f32; 512], [0.5f32; 512]);
+    let allocations = mm_testing::count_allocations(|| {
+        for _ in 0..400 {
+            meter.process(&l, &r);
+            let _ = (meter.momentary(), meter.short_term(), meter.integrated());
+        }
+        meter.reset();
+    });
+    assert_eq!(allocations, 0);
+}
