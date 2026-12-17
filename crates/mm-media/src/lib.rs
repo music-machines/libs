@@ -25,8 +25,8 @@ mod store;
 pub mod stream;
 
 pub use encode::{
-    encode, encode_source, encode_with, encode_with_progress, ExportOptions, FlacBits, Format,
-    Mp3Quality, WavBits,
+    encode, encode_source, encode_tagged, encode_with, encode_with_progress, tag_args,
+    ExportOptions, FlacBits, Format, Mp3Quality, Tag, WavBits,
 };
 pub use mm_core::{AudioClip, SampleSource};
 pub use progress::{Cancelled, Progress};

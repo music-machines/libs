@@ -225,6 +225,69 @@ pub fn encode_source(
     ffmpeg: &Path,
     progress: &mut Progress,
 ) -> Result<()> {
+    encode_tagged(
+        source,
+        sample_rate,
+        channels,
+        format,
+        options,
+        &[],
+        dest,
+        ffmpeg,
+        progress,
+    )
+}
+
+/// A metadata tag (title, artist, ...) to write into an encoded file: a name
+/// and a value.
+pub type Tag = (String, String);
+
+/// ffmpeg arguments writing `tags`. Names are letters, digits and
+/// underscores (lower-cased), which every format that holds free-form tags accepts; anything
+/// else in a name is dropped, and a tag with no name or no value is skipped.
+/// Tags cannot start an option: ffmpeg gets each as the one argument
+/// `NAME=value` after `-metadata`.
+pub fn tag_args(tags: &[Tag]) -> Vec<String> {
+    let mut args = Vec::new();
+    for (name, value) in tags {
+        let name: String = name
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric() || *c == '_')
+            .take(32)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        // Control characters, other than a line break in a comment, don't
+        // belong in a tag; ffmpeg's own limit is far above this one.
+        let value: String = value
+            .chars()
+            .filter(|c| !c.is_control() || *c == '\n')
+            .take(4096)
+            .collect();
+        if name.is_empty() || value.trim().is_empty() {
+            continue;
+        }
+        args.push("-metadata".to_string());
+        args.push(format!("{name}={value}"));
+    }
+    args
+}
+
+/// Like [`encode_source`], also writing `tags` into the file. Which tags a
+/// format keeps is up to it: WAV keeps the common ones (title, artist, album,
+/// date, genre, comment, track), MP3 stores ID3 frames, and FLAC, Ogg and Opus
+/// keep any name.
+#[allow(clippy::too_many_arguments)]
+pub fn encode_tagged(
+    source: &dyn SampleSource,
+    sample_rate: u32,
+    channels: u16,
+    format: Format,
+    options: &ExportOptions,
+    tags: &[Tag],
+    dest: &Path,
+    ffmpeg: &Path,
+    progress: &mut Progress,
+) -> Result<()> {
     if !(1..=2).contains(&channels) {
         bail!("can only write mono or stereo, not {channels} channels");
     }
@@ -238,6 +301,7 @@ pub fn encode_source(
         .args(["-f", "f32le", "-ar", &sample_rate.to_string()])
         .args(["-ac", &channels.to_string(), "-i", "pipe:0"])
         .args(format_args)
+        .args(tag_args(tags))
         .arg(target)
         .stdin(Stdio::piped())
         .stdout(Stdio::null())

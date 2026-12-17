@@ -2,8 +2,8 @@ use std::path::Path;
 
 use mm_core::AudioClip;
 use mm_media::{
-    encode, encode_with, load, load_limited, AssetId, AssetStore, ExportOptions, FlacBits, Format,
-    Mp3Quality, WavBits,
+    encode, encode_tagged, encode_with, load, load_limited, tag_args, AssetId, AssetStore,
+    ExportOptions, FlacBits, Format, Mp3Quality, WavBits,
 };
 use mm_testdir::TestDir;
 
@@ -316,5 +316,80 @@ fn out_of_range_settings_are_rejected_before_running_ffmpeg() {
     for (f, o) in bad {
         let e = encode_with(&clip, 2, f, &o, &d.join("x"), nowhere).unwrap_err();
         assert!(!e.to_string().contains("starting"), "{f:?}: {e}");
+    }
+}
+
+#[test]
+fn tag_arguments_are_one_name_value_pair_each() {
+    let tags = [
+        ("Title".to_string(), "Song -f".to_string()),
+        ("bad name!".to_string(), "x".to_string()),
+        ("ARTIST".to_string(), "  ".to_string()),
+        ("".to_string(), "no name".to_string()),
+        ("comment".to_string(), "a\u{7}b\nc".to_string()),
+    ];
+    assert_eq!(
+        tag_args(&tags),
+        [
+            "-metadata",
+            "title=Song -f",
+            "-metadata",
+            "badname=x",
+            "-metadata",
+            "comment=ab\nc"
+        ]
+    );
+}
+
+/// The tags ffmpeg reads back from `path`, as `name=value` lines: those of the
+/// container, then those of its first stream, where Ogg and Opus keep theirs.
+fn tags_of(path: &Path) -> String {
+    let read = |map: &[&str]| {
+        let out = std::process::Command::new("ffmpeg")
+            .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
+            .arg(path)
+            .args(map)
+            .args(["-f", "ffmetadata", "-"])
+            .output()
+            .unwrap();
+        assert!(out.status.success());
+        String::from_utf8_lossy(&out.stdout).to_lowercase()
+    };
+    read(&[]) + &read(&["-map_metadata", "0:s:0"])
+}
+
+#[test]
+fn tags_are_written_into_every_format() {
+    let d = dir("tags");
+    let clip = tone(4800);
+    let tags = [
+        ("title".to_string(), "Évening — Song".to_string()),
+        ("artist".to_string(), "Someone".to_string()),
+        ("album".to_string(), "Album".to_string()),
+    ];
+    for format in [
+        Format::Wav,
+        Format::Flac,
+        Format::Mp3,
+        Format::Ogg,
+        Format::Opus,
+    ] {
+        let path = d.join(format!("t.{}", format.extension()));
+        encode_tagged(
+            &clip,
+            clip.sample_rate,
+            2,
+            format,
+            &ExportOptions::default(),
+            &tags,
+            &path,
+            Path::new("ffmpeg"),
+            &mut |_| true,
+        )
+        .unwrap();
+        let got = tags_of(&path);
+        for want in ["title=évening — song", "artist=someone", "album=album"] {
+            assert!(got.contains(want), "{format:?}: {got}");
+        }
     }
 }
