@@ -89,3 +89,6 @@
 @container (max-height: 170px) {
   .mm-scale span.mm-scale-minor { display: none; }
 }
+
+/* See Readout: the width, in `ch`, is set by the component. */
+.mm-readout { display: inline-block; flex: none; overflow: hidden; white-space: nowrap; text-align: center; font-variant-numeric: tabular-nums; }

@@ -8,7 +8,7 @@ export interface FaderProps {
   /** The level in dB; `-Infinity` is off. */
   db: number;
   onChange: (db: number) => void;
-  /** `console` looks like the fader of a physical mixer: a slot, printed marks and a ridged cap. */
+  /** `console`, the default, looks like a mixer's fader: a slot, printed marks and a ridged cap. */
   variant?: "flat" | "console";
   /** Draw the dB marks beside the track. */
   scale?: boolean;
@@ -16,7 +16,7 @@ export interface FaderProps {
 }
 
 /** A long vertical fader on a console's dB scale. Fills the height it is given. */
-export function Fader({ label, db, onChange, variant = "flat", scale = true, className }: FaderProps) {
+export function Fader({ label, db, onChange, variant = "console", scale = true, className }: FaderProps) {
   const track = useRef<HTMLDivElement>(null);
   const position = dbToPosition(db);
   const drag = useDrag(
