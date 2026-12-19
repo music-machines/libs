@@ -14,6 +14,8 @@ use std::sync::Arc;
 use rustfft::num_complex::Complex;
 use rustfft::{Fft, FftPlanner};
 
+use crate::resample::resample_streaming;
+use crate::stream::{collect, Read, Sliding, Write, BLOCK};
 use crate::{Cancelled, Progress};
 
 /// Window length at 48 kHz and below; doubled for each doubling of the rate.
@@ -95,9 +97,47 @@ pub fn stretch(
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
     // Input frames for each output frame.
+    collect(channels, len, |read, write| {
+        stretch_streaming(
+            read,
+            frames,
+            channels.len(),
+            len,
+            sample_rate,
+            write,
+            progress,
+        )
+    })
+}
+
+/// [`stretch`] for audio that need not be in memory: `frames` frames of
+/// `channels` channels come from `read`, and `len` frames go to `write`, both a
+/// block at a time. The output is the same.
+pub fn stretch_streaming(
+    read: &mut Read,
+    frames: usize,
+    channels: usize,
+    len: usize,
+    sample_rate: u32,
+    write: &mut Write,
+    progress: &mut Progress,
+) -> Result<(), Cancelled> {
+    if frames == 0 || len == 0 || len == frames {
+        let from = if len == frames { frames } else { 0 };
+        return resample_streaming(read, from, channels, len, write, progress);
+    }
     let step = frames as f64 / len as f64;
     let read_at = |output: f64| (output * step, false);
-    render(channels, len, sample_rate, &read_at, progress)
+    render(
+        read,
+        frames,
+        channels,
+        len,
+        sample_rate,
+        &read_at,
+        write,
+        progress,
+    )
 }
 
 /// `channels` over `len` frames at the same pitch, with each of `anchors` (a
@@ -122,7 +162,18 @@ pub fn warp(
     if map.is_identity() {
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
-    render(channels, len, sample_rate, &|at| map.read_at(at), progress)
+    collect(channels, len, |read, write| {
+        render(
+            read,
+            frames,
+            channels.len(),
+            len,
+            sample_rate,
+            &|at| map.read_at(at),
+            write,
+            progress,
+        )
+    })
 }
 
 fn window_size(sample_rate: u32) -> usize {
@@ -189,13 +240,17 @@ impl Map {
 
 /// The vocoder itself. `read_at` says which input frame belongs at an output
 /// frame, and whether the window there is to be copied without turning.
+#[allow(clippy::too_many_arguments)]
 fn render(
-    channels: &[&[f32]],
+    read: &mut Read,
+    frames: usize,
+    channels: usize,
     len: usize,
     sample_rate: u32,
     read_at: &dyn Fn(f64) -> (f64, bool),
+    write: &mut Write,
     progress: &mut Progress,
-) -> Result<Vec<Vec<f32>>, Cancelled> {
+) -> Result<(), Cancelled> {
     let size = window_size(sample_rate);
     let hop = size / OVERLAP;
     let half = size / 2;
@@ -204,8 +259,25 @@ fn render(
     // Window `k` is centred on output frame `k * hop`.
     let count = (len + half).div_ceil(hop) + 1;
 
-    let mut out: Vec<Vec<f32>> = channels.iter().map(|_| vec![0.0; len]).collect();
-    let mut weight = vec![0.0f32; len];
+    let mut input = Sliding::new(read, frames, channels);
+    // The output from `done` on, still being added to.
+    let mut out: Vec<Vec<f32>> = vec![Vec::new(); channels];
+    let mut weight: Vec<f32> = Vec::new();
+    let mut done = 0;
+    let mut emit = |out: &mut Vec<Vec<f32>>, weight: &mut Vec<f32>, n: usize| {
+        for output in out.iter_mut() {
+            for (o, &w) in output[..n].iter_mut().zip(weight.iter()) {
+                *o /= w.max(1e-6);
+            }
+        }
+        let slices: Vec<&[f32]> = out.iter().map(|o| &o[..n]).collect();
+        let going = write(&slices);
+        for output in out.iter_mut() {
+            output.drain(..n);
+        }
+        weight.drain(..n);
+        going.then_some(()).ok_or(Cancelled)
+    };
     let mut written: Option<Vec<Spectrum>> = None;
     for k in 0..count {
         if k % REPORT == 0 && !progress(k as f32 / count as f32) {
@@ -213,12 +285,20 @@ fn render(
         }
         let (centre, copied) = read_at((k * hop) as f64);
         let start = centre.round() as i64 - half as i64;
-        let mut now: Vec<Spectrum> = channels.iter().map(|c| transform.read(c, start)).collect();
+        let held = |at: i64| usize::try_from(at).unwrap_or(0);
+        input.need(held(start - hop as i64), held(start + size as i64));
+        let origin = input.start as i64;
+        let mut now: Vec<Spectrum> = input
+            .held
+            .iter()
+            .map(|c| transform.read(c, start - origin))
+            .collect();
         if let Some(written) = written.as_ref().filter(|_| !copied) {
             // What the input was doing one hop before this window.
-            let before: Vec<Spectrum> = channels
+            let before: Vec<Spectrum> = input
+                .held
                 .iter()
-                .map(|c| transform.read(c, start - hop as i64))
+                .map(|c| transform.read(c, start - origin - hop as i64))
                 .collect();
             let magnitude: Vec<f32> = (0..bins)
                 .map(|i| now.iter().map(|s| s[i].norm()).sum())
@@ -253,6 +333,15 @@ fn render(
             }
         }
         let first = (k * hop) as i64 - half as i64;
+        let reach = usize::try_from(first + size as i64)
+            .unwrap_or(0)
+            .min(len)
+            .saturating_sub(done);
+        if reach > weight.len() {
+            weight.resize(reach, 0.0);
+            out.iter_mut().for_each(|o| o.resize(reach, 0.0));
+        }
+        let first = first - done as i64;
         for (spectrum, output) in now.iter().zip(&mut out) {
             let mut buffer = spectrum.clone();
             transform.inverse.process(&mut buffer);
@@ -274,12 +363,17 @@ fn render(
             }
         }
         written = Some(now);
-    }
-    for output in &mut out {
-        for (o, &w) in output.iter_mut().zip(&weight) {
-            *o /= w.max(1e-6);
+        // What no later window reaches is finished.
+        let finished = ((k + 1) * hop).saturating_sub(half).min(len);
+        if finished >= done + BLOCK {
+            emit(&mut out, &mut weight, finished - done)?;
+            done = finished;
         }
     }
+    let rest = len - done;
+    weight.resize(rest, 0.0);
+    out.iter_mut().for_each(|o| o.resize(rest, 0.0));
+    emit(&mut out, &mut weight, rest)?;
     progress(1.0);
-    Ok(out)
+    Ok(())
 }

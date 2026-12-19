@@ -15,13 +15,15 @@
 
 mod onsets;
 mod resample;
+mod stream;
 mod tempo;
 mod vocoder;
 
 pub use onsets::{onsets, Onset};
-pub use resample::resample;
+pub use resample::{resample, resample_streaming};
+pub use stream::{Read, Write};
 pub use tempo::{tempo, Tempo};
-pub use vocoder::{stretch, warp};
+pub use vocoder::{stretch, stretch_streaming, warp};
 
 /// Told how far an operation has got; `false` stops it.
 pub type Progress<'a> = dyn FnMut(f32) -> bool + 'a;

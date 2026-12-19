@@ -1,5 +1,6 @@
 //! Resampling to any length, by windowed-sinc interpolation.
 
+use crate::stream::{collect, Read, Sliding, Write, BLOCK};
 use crate::{Cancelled, Progress};
 
 /// Zero crossings of the sinc on each side of a sample.
@@ -50,13 +51,55 @@ pub fn resample(
     if frames == 0 || len == frames {
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
+    collect(channels, len, |read, write| {
+        resample_streaming(read, frames, channels.len(), len, write, progress)
+    })
+}
+
+/// [`resample`] for audio that need not be in memory: `frames` frames of
+/// `channels` channels come from `read`, and `len` frames go to `write`, both a
+/// block at a time. The output is the same.
+pub fn resample_streaming(
+    read: &mut Read,
+    frames: usize,
+    channels: usize,
+    len: usize,
+    write: &mut Write,
+    progress: &mut Progress,
+) -> Result<(), Cancelled> {
+    let mut input = Sliding::new(read, frames, channels);
+    let mut out: Vec<Vec<f32>> = vec![Vec::with_capacity(BLOCK); channels];
+    let mut emit = |out: &mut Vec<Vec<f32>>| {
+        let slices: Vec<&[f32]> = out.iter().map(Vec::as_slice).collect();
+        let going = write(&slices);
+        out.iter_mut().for_each(Vec::clear);
+        going.then_some(()).ok_or(Cancelled)
+    };
+    // Unchanged, or nothing to work from: silence.
+    if len == frames || frames == 0 {
+        let mut at = 0;
+        while at < len {
+            let n = BLOCK.min(len - at);
+            input.need(at, at + n);
+            for (out, held) in out.iter_mut().zip(&input.held) {
+                if frames == 0 {
+                    out.resize(n, 0.0);
+                } else {
+                    out.extend_from_slice(&held[at - input.start..][..n]);
+                }
+            }
+            emit(&mut out)?;
+            at += n;
+        }
+        progress(1.0);
+        return Ok(());
+    }
     let table = table();
     // Input frames for each output frame.
     let step = frames as f64 / len.max(1) as f64;
     // Where the filter cuts, as a part of the input's Nyquist frequency.
     let cutoff = (1.0 / step).min(1.0) * 0.97;
     let reach = ZEROS as f64 / cutoff;
-    let mut out: Vec<Vec<f32>> = channels.iter().map(|_| Vec::with_capacity(len)).collect();
     let mut weights = Vec::new();
     for n in 0..len {
         if n % REPORT == 0 && !progress(n as f32 / len as f32) {
@@ -71,15 +114,20 @@ pub fn resample(
             let j = (x as usize).min(ZEROS * STEPS);
             (table[j] + (table[j + 1] - table[j]) * (x - j as f64)) * cutoff
         }));
-        for (input, output) in channels.iter().zip(&mut out) {
-            let sum: f64 = input[first..=last]
+        input.need(first, last + 1);
+        for (held, output) in input.held.iter().zip(&mut out) {
+            let sum: f64 = held[first - input.start..=last - input.start]
                 .iter()
                 .zip(&weights)
                 .map(|(&s, &w)| f64::from(s) * w)
                 .sum();
             output.push(sum as f32);
         }
+        if out.first().is_some_and(|o| o.len() == BLOCK) {
+            emit(&mut out)?;
+        }
     }
+    emit(&mut out)?;
     progress(1.0);
-    Ok(out)
+    Ok(())
 }
