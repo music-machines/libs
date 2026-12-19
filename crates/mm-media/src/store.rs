@@ -71,9 +71,22 @@ impl AssetStore {
         self.put(file)
     }
 
+    /// As [`AssetStore::put_file`], also saying whether the asset is new: false
+    /// if the store held it already. Whoever cleans a store up needs to know
+    /// which assets it added.
+    pub fn put_file_new(&self, source: impl AsRef<Path>) -> Result<(AssetId, bool)> {
+        let source = source.as_ref();
+        let file = File::open(source).with_context(|| format!("opening {}", source.display()))?;
+        self.put_new(file)
+    }
+
     /// Stream `source` into the store. The asset appears under its id only once
     /// it is complete, so a crash cannot leave a truncated asset behind.
-    pub fn put(&self, mut source: impl Read) -> Result<AssetId> {
+    pub fn put(&self, source: impl Read) -> Result<AssetId> {
+        Ok(self.put_new(source)?.0)
+    }
+
+    fn put_new(&self, mut source: impl Read) -> Result<(AssetId, bool)> {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let temp = self.root.join(format!(
             ".incoming-{}-{}",
@@ -87,7 +100,7 @@ impl AssetStore {
         result
     }
 
-    fn put_via(&self, temp: &Path, source: &mut dyn Read) -> Result<AssetId> {
+    fn put_via(&self, temp: &Path, source: &mut dyn Read) -> Result<(AssetId, bool)> {
         let mut file = File::options().write(true).create_new(true).open(temp)?;
         let mut hasher = blake3::Hasher::new();
         let mut buf = vec![0u8; 64 * 1024];
@@ -104,10 +117,21 @@ impl AssetStore {
         file.sync_all()?;
         let id = AssetId(hasher.finalize().to_hex().to_string());
         let dest = self.path(&id);
-        if !dest.is_file() {
+        let new = !dest.is_file();
+        if new {
             fs::create_dir_all(dest.parent().expect("asset paths have a parent"))?;
             fs::rename(temp, &dest)?;
         }
-        Ok(id)
+        Ok((id, new))
+    }
+
+    #[test]
+    fn a_put_says_whether_the_asset_is_new() {
+        let dir = mm_testdir::TestDir::new("mm-store");
+        std::fs::write(dir.join("a"), b"audio").unwrap();
+        let store = AssetStore::open(dir.join("assets")).unwrap();
+        let (id, new) = store.put_file_new(dir.join("a")).unwrap();
+        assert!(new);
+        assert_eq!(store.put_file_new(dir.join("a")).unwrap(), (id, false));
     }
 }
