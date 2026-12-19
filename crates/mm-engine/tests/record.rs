@@ -448,3 +448,65 @@ fn monitoring_mixes_the_chosen_inputs_and_meters_are_per_channel() {
     assert_eq!(stats.take_channel_peak(3), 0.0);
     assert_eq!(stats.take_channel_peak(2), 0.4);
 }
+
+#[test]
+fn a_capture_is_the_latest_run_of_what_played_by() {
+    let dir = temp_dir("capture");
+    let (mut player, mut graph, transport) =
+        mm_engine::live::channel(RATE, 2, Arc::new(mm_engine::Stats::default()));
+    // A graph is needed for the playhead to move.
+    let mut g = mm_graph::GraphBuilder::new();
+    let n = g.add(mm_graph::Bus);
+    graph.publish(g.compile(n, 256).unwrap());
+
+    let mut cfg = RecorderConfig::new(&dir);
+    cfg.transport = Some(transport.clone());
+    cfg.capture_seconds = 600.0 / RATE as f32;
+    let (mut rec, mut input) = Recorder::new(cfg, RATE, 3).unwrap();
+    rec.set_capture(&[0, 2]);
+    let mut fed = 0;
+    let mut out = vec![0.0f32; 200 * 2];
+    let mut run = |input: &mut InputProcessor, blocks: usize| {
+        for _ in 0..blocks {
+            input.process(&ramp(fed, 200, 3));
+            player.process(&mut out);
+            fed += 200;
+        }
+    };
+    let mono = [RecordChannels::Mono(2)];
+
+    // Nothing is kept while stopped.
+    run(&mut input, 2);
+    assert!(rec.capture(&mono).unwrap().is_empty());
+
+    // Two runs: only the second is taken, round its loop and no further back
+    // than the time kept.
+    transport.play();
+    run(&mut input, 2);
+    transport.pause();
+    run(&mut input, 1);
+    transport.seek(1_000);
+    assert!(transport.set_loop(1_000, 1_300));
+    transport.play();
+    run(&mut input, 4);
+    let takes = rec.capture(&mono).unwrap();
+    let [take] = takes.as_slice() else {
+        panic!("one take")
+    };
+    // The run's first block is read before the output has begun it, so it
+    // still belongs to the run before and is left out; three remain.
+    assert_eq!((take.frames, take.channels), (600, 1));
+    assert_eq!(take.start_frame, 1_200);
+    let (_, samples) = read_wav(&take.path);
+    // The last 600 of the nine blocks fed so far.
+    let want: Vec<f32> = (1_200..1_800).map(|i| ((i + 1) * 3) as f32).collect();
+    assert_eq!(samples, want);
+
+    // Taken once, it is gone.
+    assert!(rec.capture(&mono).unwrap().is_empty());
+    // A channel that was not kept is an error, not silence.
+    run(&mut input, 2);
+    assert!(rec.capture(&[RecordChannels::Mono(1)]).is_err());
+    rec.forget_capture();
+    assert!(rec.capture(&mono).unwrap().is_empty());
+}
