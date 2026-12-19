@@ -124,6 +124,11 @@ impl AssetStore {
         }
         Ok((id, new))
     }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
 
     #[test]
     fn a_put_says_whether_the_asset_is_new() {
