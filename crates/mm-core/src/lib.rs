@@ -2,7 +2,7 @@
 
 mod peaks;
 
-pub use peaks::{MinMax, Peaks, BASE_BUCKET};
+pub use peaks::{MinMax, Peaks, PeaksBuilder, BASE_BUCKET};
 
 /// Random access to stereo audio, read by the playback nodes on the audio thread.
 ///

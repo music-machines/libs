@@ -181,6 +181,53 @@ pub fn load_streaming(
     over_frames: u64,
     dir: &Path,
 ) -> Result<Loaded> {
+    let how = Streaming {
+        sample_rate,
+        over_frames,
+        max_seconds: u64::MAX,
+        dir,
+    };
+    Ok(load_streaming_with(path, &how, &mut |_| true)?.audio)
+}
+
+/// How [`load_streaming_with`] is to load a file.
+#[derive(Clone, Copy, Debug)]
+pub struct Streaming<'a> {
+    /// The rate to convert to.
+    pub sample_rate: u32,
+    /// Audio longer than this, counted at `sample_rate`, goes to disk.
+    pub over_frames: u64,
+    /// Give up on a file that holds more than this, so an untrusted one cannot
+    /// fill the disk.
+    pub max_seconds: u64,
+    /// Where the files of long audio are made.
+    pub dir: &'a Path,
+}
+
+/// What [`load_streaming_with`] made of a file.
+pub struct Streamed {
+    pub audio: Loaded,
+    /// Channels in the source file.
+    pub channels: usize,
+    /// The source file's own sample rate.
+    pub source_rate: u32,
+}
+
+/// Like [`load_streaming`], with a limit on the length, telling `progress` how
+/// far it has got after each packet, and stopping with [`Cancelled`] if it says
+/// to. A file that doesn't say how long it is reports zero until it is done.
+pub fn load_streaming_with(
+    path: impl AsRef<Path>,
+    how: &Streaming,
+    progress: &mut Progress,
+) -> Result<Streamed> {
+    let path = path.as_ref();
+    let &Streaming {
+        sample_rate,
+        over_frames,
+        max_seconds,
+        dir,
+    } = how;
     let mut clip = AudioClip {
         sample_rate,
         l: Vec::new(),
@@ -202,7 +249,15 @@ pub fn load_streaming(
         Ok(())
     };
     let mut converter: Option<resample::Converter> = None;
-    decode_each(path.as_ref(), &mut |_| true, &mut |rate, l, r| {
+    let mut taken = 0u64;
+    let (source_rate, channels) = decode_each(path, progress, &mut |rate, l, r| {
+        taken += l.len() as u64;
+        if taken > max_seconds.saturating_mul(u64::from(rate)) {
+            return Err(anyhow!(
+                "{} is longer than the limit of {max_seconds} seconds",
+                path.display()
+            ));
+        }
         if converter.is_none() {
             converter = Some(resample::Converter::new(rate, sample_rate)?);
         }
@@ -212,9 +267,13 @@ pub fn load_streaming(
     if let Some(converter) = converter {
         converter.finish(&mut keep)?;
     }
-    Ok(match disk {
-        Some(writer) => Loaded::Disk(writer.finish()?),
-        None => Loaded::Memory(clip),
+    Ok(Streamed {
+        audio: match disk {
+            Some(writer) => Loaded::Disk(writer.finish()?),
+            None => Loaded::Memory(clip),
+        },
+        channels,
+        source_rate,
     })
 }
 
@@ -460,6 +519,34 @@ mod tests {
         media.stream_over(10.0, dir.join("cache"));
         media.load_file("b", &p, 48_000).unwrap();
         assert_eq!(**media.get("b").unwrap(), whole);
+    }
+
+    #[test]
+    fn a_streamed_load_says_what_it_read_and_can_be_stopped_or_limited() {
+        let (dir, p) = tmp("limited.wav");
+        write_wav(&p, 8_000, 1, 24_000, |_, _| 0.25);
+        let how = Streaming {
+            sample_rate: 8_000,
+            over_frames: 100,
+            max_seconds: 3,
+            dir: dir.path(),
+        };
+        let mut seen = Vec::new();
+        let done = load_streaming_with(&p, &how, &mut |f| {
+            seen.push(f);
+            true
+        })
+        .unwrap();
+        assert_eq!((done.channels, done.source_rate), (1, 8_000));
+        assert!(matches!(done.audio, Loaded::Disk(ref f) if f.load().unwrap().frames() == 24_000));
+        assert_eq!(seen.last(), Some(&1.0));
+        let error = load_streaming_with(&p, &how, &mut |_| false).err().unwrap();
+        assert!(error.is::<Cancelled>(), "{error}");
+        let short = Streaming {
+            max_seconds: 2,
+            ..how
+        };
+        assert!(load_streaming_with(&p, &short, &mut |_| true).is_err());
     }
 
     #[test]

@@ -43,25 +43,9 @@ pub struct Peaks {
 
 impl Peaks {
     pub fn build(samples: &[f32]) -> Self {
-        let base: Vec<MinMax> = samples
-            .chunks(BASE_BUCKET)
-            .map(|c| {
-                c.iter()
-                    .fold(MinMax::EMPTY, |m, &s| m.add(MinMax { min: s, max: s }))
-            })
-            .collect();
-        let mut levels = vec![base];
-        while levels.last().is_some_and(|l| l.len() > 1) {
-            let next = levels[levels.len() - 1]
-                .chunks(FACTOR)
-                .map(|c| c.iter().fold(MinMax::EMPTY, |m, &b| m.add(b)))
-                .collect();
-            levels.push(next);
-        }
-        Self {
-            frames: samples.len(),
-            levels,
-        }
+        let mut builder = PeaksBuilder::default();
+        builder.push(samples);
+        builder.finish()
     }
 
     pub fn frames(&self) -> usize {
@@ -101,6 +85,43 @@ impl Peaks {
                     .or_zero()
             })
             .collect()
+    }
+}
+
+/// Builds [`Peaks`] from audio that arrives in pieces, so it need not all be
+/// in memory.
+#[derive(Clone, Debug, Default)]
+pub struct PeaksBuilder {
+    base: Vec<MinMax>,
+    frames: usize,
+}
+
+impl PeaksBuilder {
+    /// Add the samples that follow those pushed so far.
+    pub fn push(&mut self, samples: &[f32]) {
+        for &s in samples {
+            let one = MinMax { min: s, max: s };
+            match self.base.last_mut() {
+                Some(last) if !self.frames.is_multiple_of(BASE_BUCKET) => *last = last.add(one),
+                _ => self.base.push(MinMax::EMPTY.add(one)),
+            }
+            self.frames += 1;
+        }
+    }
+
+    pub fn finish(self) -> Peaks {
+        let mut levels = vec![self.base];
+        while levels.last().is_some_and(|l| l.len() > 1) {
+            let next = levels[levels.len() - 1]
+                .chunks(FACTOR)
+                .map(|c| c.iter().fold(MinMax::EMPTY, |m, &b| m.add(b)))
+                .collect();
+            levels.push(next);
+        }
+        Peaks {
+            frames: self.frames,
+            levels,
+        }
     }
 }
 
@@ -145,5 +166,22 @@ mod tests {
         assert_eq!(Peaks::build(&[]).query(0, 100, 2), vec![zero; 2]);
         assert_eq!(Peaks::build(&[0.5; 10]).query(500, 600, 3), vec![zero; 3]);
         assert!(Peaks::build(&[0.5; 10]).query(0, 10, 0).is_empty());
+    }
+
+    #[test]
+    fn building_in_pieces_is_building_at_once() {
+        let audio: Vec<f32> = (0..5_000).map(|i| (i as f32 * 0.37).sin()).collect();
+        let mut builder = PeaksBuilder::default();
+        for piece in audio.chunks(123) {
+            builder.push(piece);
+        }
+        let (pieces, whole) = (builder.finish(), Peaks::build(&audio));
+        assert_eq!(pieces.frames(), whole.frames());
+        for buckets in [1, 7, 100] {
+            assert_eq!(
+                pieces.query(10, 4_990, buckets),
+                whole.query(10, 4_990, buckets)
+            );
+        }
     }
 }

@@ -21,6 +21,8 @@ use mm_core::{AudioClip, SampleSource};
 const PEAK_FRAMES: u64 = 512;
 /// Bytes of one stereo frame in the file.
 const FRAME_BYTES: u64 = 8;
+/// Bytes of one sample.
+const SAMPLE_BYTES: u64 = 4;
 
 /// Writes a [`StreamFile`] from its start to its end.
 pub struct StreamWriter {
@@ -86,9 +88,11 @@ impl StreamWriter {
             .context("writing the audio cache file")?;
         Ok(StreamFile {
             file: Positional::new(file),
+            data_at: 0,
+            channels: 2,
             sample_rate: self.sample_rate,
             frames: self.frames,
-            peaks: self.peaks,
+            peaks: OnceLock::from(self.peaks),
         })
     }
 }
@@ -132,9 +136,14 @@ impl Positional {
 /// is for offline rendering and must not be read on the audio thread.
 pub struct StreamFile {
     file: Positional,
+    /// Byte offset of the first frame.
+    data_at: u64,
+    /// 1 or 2; mono is read as both sides.
+    channels: u16,
     sample_rate: u32,
     frames: u64,
-    peaks: Vec<(f32, f32)>,
+    /// Made on first use for a file opened with [`StreamFile::open`].
+    peaks: OnceLock<Vec<(f32, f32)>>,
 }
 
 impl std::fmt::Debug for StreamFile {
@@ -147,6 +156,39 @@ impl std::fmt::Debug for StreamFile {
 }
 
 impl StreamFile {
+    /// Read audio that is already in a file: `frames` frames of little-endian
+    /// 32-bit floats, `channels` (1 or 2) of them interleaved, starting at
+    /// byte `data_at`. The data of a float WAV file is like that, so such a
+    /// file can be played without a copy.
+    pub fn open(
+        file: File,
+        data_at: u64,
+        channels: u16,
+        sample_rate: u32,
+        frames: u64,
+    ) -> Result<Self> {
+        anyhow::ensure!(
+            (1..=2).contains(&channels),
+            "can only read mono or stereo, not {channels} channels"
+        );
+        let end = frames
+            .checked_mul(u64::from(channels) * SAMPLE_BYTES)
+            .and_then(|bytes| bytes.checked_add(data_at));
+        let size = file.metadata().context("reading an audio file")?.len();
+        anyhow::ensure!(
+            end.is_some_and(|end| end <= size),
+            "the audio file is shorter than it says"
+        );
+        Ok(Self {
+            file: Positional::new(file),
+            data_at,
+            channels,
+            sample_rate,
+            frames,
+            peaks: OnceLock::new(),
+        })
+    }
+
     pub fn sample_rate(&self) -> u32 {
         self.sample_rate
     }
@@ -154,27 +196,58 @@ impl StreamFile {
     /// Read the frames starting at `start`, with silence past the end.
     pub fn read_at(&self, start: u64, l: &mut [f32], r: &mut [f32]) -> io::Result<()> {
         let inside = self.frames.saturating_sub(start).min(l.len() as u64) as usize;
+        let frame = usize::from(self.channels) * SAMPLE_BYTES as usize;
+        // The right side is the last sample of a frame: the only one, if mono.
+        let right = frame - SAMPLE_BYTES as usize;
         let mut bytes = [0u8; 1024 * FRAME_BYTES as usize];
         let mut done = 0;
         while done < inside {
             let n = (inside - done).min(1024);
-            let chunk = &mut bytes[..n * FRAME_BYTES as usize];
+            let chunk = &mut bytes[..n * frame];
             self.file
-                .read_exact_at(chunk, (start + done as u64) * FRAME_BYTES)?;
-            for (i, frame) in chunk
-                .as_chunks::<{ FRAME_BYTES as usize }>()
-                .0
-                .iter()
-                .enumerate()
-            {
-                l[done + i] = f32::from_le_bytes([frame[0], frame[1], frame[2], frame[3]]);
-                r[done + i] = f32::from_le_bytes([frame[4], frame[5], frame[6], frame[7]]);
+                .read_exact_at(chunk, self.data_at + (start + done as u64) * frame as u64)?;
+            let sample = |b: &[u8]| f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
+            for (i, bytes) in chunk.chunks_exact(frame).enumerate() {
+                l[done + i] = sample(bytes);
+                r[done + i] = sample(&bytes[right..]);
             }
             done += n;
         }
         l[inside..].fill(0.0);
         r[inside..].fill(0.0);
         Ok(())
+    }
+
+    /// The summary `min_max` draws long ranges from, read from the file if
+    /// this did not write it.
+    fn peaks(&self) -> Option<&[(f32, f32)]> {
+        if let Some(peaks) = self.peaks.get() {
+            return Some(peaks);
+        }
+        let mut peaks = Vec::new();
+        let (mut l, mut r) = (
+            vec![0.0; PAGE_FRAMES as usize],
+            vec![0.0; PAGE_FRAMES as usize],
+        );
+        let mut at = 0;
+        while at < self.frames {
+            let n = (self.frames - at).min(PAGE_FRAMES) as usize;
+            self.read_at(at, &mut l[..n], &mut r[..n]).ok()?;
+            // A page is a whole number of summary entries.
+            for (l, r) in l[..n]
+                .chunks(PEAK_FRAMES as usize)
+                .zip(r[..n].chunks(PEAK_FRAMES as usize))
+            {
+                peaks.push(
+                    l.iter()
+                        .zip(r)
+                        .map(|(l, r)| (l + r) * 0.5)
+                        .fold((f32::MAX, f32::MIN), |p, v| (p.0.min(v), p.1.max(v))),
+                );
+            }
+            at += n as u64;
+        }
+        Some(self.peaks.get_or_init(|| peaks))
     }
 
     /// All of it, in memory: for work that needs the whole signal at once.
@@ -209,7 +282,8 @@ impl StreamFile {
                 out = (out.0.min(v), out.1.max(v));
             }
         } else {
-            for p in &self.peaks[(a / PEAK_FRAMES) as usize..=((z - 1) / PEAK_FRAMES) as usize] {
+            let peaks = self.peaks()?;
+            for p in &peaks[(a / PEAK_FRAMES) as usize..=((z - 1) / PEAK_FRAMES) as usize] {
                 out = (out.0.min(p.0), out.1.max(p.1));
             }
         }
@@ -511,6 +585,33 @@ mod tests {
         assert_eq!(wide.0, 0.0);
         assert!((wide.1 - sample(39_999) * 0.75).abs() < 1e-6);
         assert_eq!(f.min_max(40_000..50_000), None);
+    }
+
+    #[test]
+    fn audio_already_in_a_file_is_read_where_it_is() {
+        let dir = TestDir::new("mm-stream");
+        for channels in [1u16, 2] {
+            let path = dir.join(format!("{channels}.raw"));
+            let mut bytes = vec![7u8; 44];
+            for i in 0..3_000 {
+                bytes.extend(sample(i).to_le_bytes());
+                if channels == 2 {
+                    bytes.extend((-sample(i)).to_le_bytes());
+                }
+            }
+            std::fs::write(&path, bytes).unwrap();
+            let open =
+                |frames| StreamFile::open(File::open(&path).unwrap(), 44, channels, 48_000, frames);
+            assert!(open(3_001).is_err());
+            let f = open(3_000).unwrap();
+            let (l, r) = read(&f, 2_000, 1_100);
+            let side = if channels == 2 { -1.0 } else { 1.0 };
+            assert_eq!((l[0], r[0]), (sample(2_000), sample(2_000) * side));
+            assert_eq!((l[999], l[1_000]), (sample(2_999), 0.0));
+            let (lo, hi) = f.min_max(0..3_000).unwrap();
+            let top = if channels == 2 { 0.0 } else { sample(2_999) };
+            assert_eq!((lo, hi), (0.0, top));
+        }
     }
 
     #[test]
