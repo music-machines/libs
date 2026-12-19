@@ -1,0 +1,34 @@
+:root[data-theme="catppuccin"] {
+  color-scheme: dark;
+  --mm-surface-0: #11111b;
+  --mm-surface-1: #181825;
+  --mm-surface-2: #1e1e2e;
+  --mm-surface-3: #313244;
+  --mm-border: #45475a;
+  --mm-border-strong: #585b70;
+  --mm-text: #cdd6f4;
+  --mm-text-dim: #a6adc8;
+  --mm-text-faint: #6c7086;
+  --mm-accent: #cba6f7;
+  --mm-on-accent: #11111b;
+  --mm-record: #f38ba8;
+  --mm-cycle: #f9e2af;
+  --mm-solo: #f9e2af;
+  --mm-mute: #89dceb;
+  --mm-arm: #eba0ac;
+  --mm-meter-low: #a6e3a1;
+  --mm-meter-mid: #f9e2af;
+  --mm-meter-high: #f38ba8;
+  --mm-lcd-bg: #11111b;
+  --mm-lcd-text: #b4befe;
+  --mm-playhead: #f5e0dc;
+  --mm-track-1: #f38ba8;
+  --mm-track-2: #fab387;
+  --mm-track-3: #f9e2af;
+  --mm-track-4: #a6e3a1;
+  --mm-track-5: #94e2d5;
+  --mm-track-6: #89b4fa;
+  --mm-track-7: #b4befe;
+  --mm-track-8: #f5c2e7;
+  --mm-on-color: #11111b;
+}
