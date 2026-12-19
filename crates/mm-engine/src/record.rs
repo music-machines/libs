@@ -25,7 +25,7 @@ use std::collections::VecDeque;
 use std::fs::File;
 use std::io::BufWriter;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::Arc;
 use std::thread::JoinHandle;
@@ -35,6 +35,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use mm_media::{AssetId, AssetStore};
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::feed::{feed, Feed, Feeds, MonitorFeed, MAX_FEEDS};
 use crate::live::Transport;
 
 const IDLE: u32 = 0;
@@ -221,6 +222,8 @@ struct Shared {
     capture: AtomicU64,
     /// Left and right monitor gain of each device channel, as float bits.
     monitor_gains: [[AtomicU32; 2]; MAX_CHANNELS],
+    /// Frames in the latest callback, for the feeds.
+    block: Arc<AtomicUsize>,
     stats: Arc<InputStats>,
 }
 
@@ -258,6 +261,7 @@ pub struct InputProcessor {
     ring: Producer<f32>,
     gaps: Producer<Gap>,
     monitor_ring: Producer<f32>,
+    feeds: Feeds,
     capture_ring: Producer<f32>,
     marks: Producer<Mark>,
     capture_lost: bool,
@@ -299,8 +303,11 @@ impl InputProcessor {
             held.fetch_max(p.to_bits(), Ordering::Relaxed);
         }
 
+        self.shared.block.store(frames, Ordering::Relaxed);
+        self.feeds.update();
         if self.shared.monitor.load(Ordering::Relaxed) {
             self.monitor(input, frames);
+            self.feeds.write(input, ch);
         }
 
         // Acknowledge start and stop requests.
@@ -404,6 +411,10 @@ impl InputProcessor {
     }
 
     fn monitor(&mut self, input: &[f32], frames: usize) {
+        // Nobody will ever hear a tap that was dropped.
+        if self.monitor_ring.is_abandoned() {
+            return;
+        }
         let need = frames * 2;
         let Ok(chunk) = self.monitor_ring.write_chunk_uninit(need) else {
             self.shared
@@ -537,6 +548,8 @@ pub struct Recorder {
     cmd: Option<Sender<Cmd>>,
     writer: Option<JoinHandle<()>>,
     monitor_tap: Option<MonitorTap>,
+    feeds: Producer<Feed>,
+    ended: Consumer<Feed>,
     sample_rate: u32,
     channels: RecordChannels,
     device_channels: u16,
@@ -600,10 +613,14 @@ impl Recorder {
             map_len: AtomicU32::new(1),
             capture: AtomicU64::new(0),
             monitor_gains: std::array::from_fn(|_| [AtomicU32::new(0), AtomicU32::new(0)]),
+            block: Arc::new(AtomicUsize::new(0)),
             stats,
         });
         shared.monitor_gains[left as usize][0].store(1.0f32.to_bits(), Ordering::Relaxed);
         shared.monitor_gains[right as usize][1].store(1.0f32.to_bits(), Ordering::Relaxed);
+
+        let (feed_tx, feed_rx) = RingBuffer::new(MAX_FEEDS);
+        let (ended_tx, ended_rx) = RingBuffer::new(MAX_FEEDS * 2);
 
         let (tx, rx) = channel();
         let writer = std::thread::Builder::new()
@@ -620,6 +637,7 @@ impl Recorder {
             ring,
             gaps,
             monitor_ring,
+            feeds: Feeds::new(feed_rx, ended_tx),
             capture_ring,
             marks,
             capture_lost: false,
@@ -637,6 +655,8 @@ impl Recorder {
                 ring: monitor_rx,
                 max_frames: monitor_frames / 2,
             }),
+            feeds: feed_tx,
+            ended: ended_rx,
             sample_rate,
             channels,
             device_channels,
@@ -781,6 +801,22 @@ impl Recorder {
 
     pub fn monitor(&self) -> bool {
         self.shared.monitor.load(Ordering::Relaxed)
+    }
+
+    /// These device channels as a graph source, so they can be monitored
+    /// through effects: add it to a graph the output plays. It follows
+    /// [`set_monitor`](Self::set_monitor), not the monitor mix.
+    pub fn monitor_feed(&mut self, channels: RecordChannels) -> Result<MonitorFeed> {
+        while self.ended.pop().is_ok() {}
+        let (left, right) = channels.pair();
+        if left.max(right) >= self.device_channels {
+            bail!("the input has {} channels", self.device_channels);
+        }
+        let (feed, node) = feed(channels, self.shared.block.clone());
+        self.feeds
+            .push(feed)
+            .map_err(|_| anyhow!("too many monitor feeds"))?;
+        Ok(node)
     }
 
     /// The monitor tap, to be mixed into an output callback. Returns it once.

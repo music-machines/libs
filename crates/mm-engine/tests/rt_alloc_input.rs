@@ -35,6 +35,13 @@ fn input_callback_does_not_allocate() {
         let n = count_allocations(|| (0..200).for_each(|_| input.process(&block)));
         assert_eq!(n, 0, "monitoring");
 
+        // Feeding graphs: taking a feed on, filling it, and letting it go.
+        let feed = rec.monitor_feed(channels).unwrap();
+        let n = count_allocations(|| (0..200).for_each(|_| input.process(&block)));
+        assert_eq!(n, 0, "feeding");
+        drop(feed);
+        assert_eq!(count_allocations(|| input.process(&block)), 0, "ended");
+
         // Armed for a punch-in far in the future.
         rec.start(StartAt::Frame(u64::MAX / 2)).unwrap();
         assert_eq!(count_allocations(|| input.process(&block)), 0, "armed");

@@ -5,6 +5,7 @@
 
 pub mod backend;
 pub mod devices;
+mod feed;
 pub mod input;
 pub mod live;
 pub mod rates;
@@ -13,6 +14,7 @@ pub mod settings;
 
 pub use backend::{open_with_settings, Backend, MakeGraph, Mock, System};
 pub use devices::{system_devices, AudioDevice, AudioDevices};
+pub use feed::MonitorFeed;
 pub use input::{
     list_input_devices, open_input, play_monitor, play_monitor_on, InputDeviceInfo, InputOptions,
     MonitorOutput, RecordingInput,

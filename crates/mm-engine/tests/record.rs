@@ -8,6 +8,7 @@ use std::sync::Arc;
 use mm_dsp::Sine;
 use mm_engine::live::Transport;
 use mm_engine::{InputProcessor, RecordChannels, Recorder, RecorderConfig, StartAt};
+use mm_graph::GraphBuilder;
 use mm_media::AssetStore;
 use mm_testdir::TestDir;
 
@@ -509,4 +510,45 @@ fn a_capture_is_the_latest_run_of_what_played_by() {
     assert!(rec.capture(&[RecordChannels::Mono(1)]).is_err());
     rec.forget_capture();
     assert!(rec.capture(&mono).unwrap().is_empty());
+}
+
+#[test]
+fn a_feed_carries_its_channels_into_a_graph() {
+    let dir = temp_dir("feed");
+    let cfg = RecorderConfig::new(&dir);
+    let (mut rec, mut input) = Recorder::new(cfg, 48_000, 3).unwrap();
+    assert!(rec.monitor_feed(RecordChannels::Mono(3)).is_err());
+    let node = rec.monitor_feed(RecordChannels::Stereo(2, 0)).unwrap();
+    let mut g = GraphBuilder::new();
+    let out = g.add(node);
+    let mut graph = g.compile(out, 64).unwrap();
+    let signal = ramp(0, 64, 3);
+
+    // Silent while monitoring is off.
+    input.process(&signal);
+    assert!(graph.process(64).unwrap().l.iter().all(|&s| s == 0.0));
+
+    rec.set_monitor(true);
+    input.process(&signal);
+    let buf = graph.process(64).unwrap();
+    for i in 0..64 {
+        assert_eq!((buf.l[i], buf.r[i]), (signal[i * 3 + 2], signal[i * 3]));
+    }
+    assert_eq!(graph.process(64).unwrap().l[0], 0.0, "nothing left");
+
+    // A backlog is skipped rather than heard late.
+    for block in 0..10 {
+        input.process(&ramp(block * 64, 64, 3));
+    }
+    let newest = ramp(8 * 64, 64, 3);
+    assert_eq!(graph.process(64).unwrap().l[0], newest[2]);
+
+    // Dropping the graph ends the feed, and makes room for others.
+    drop(graph);
+    for _ in 0..200 {
+        let node = rec.monitor_feed(RecordChannels::Mono(1)).unwrap();
+        input.process(&signal);
+        drop(node);
+        input.process(&signal);
+    }
 }
