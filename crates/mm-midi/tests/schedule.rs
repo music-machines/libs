@@ -203,3 +203,45 @@ fn scheduling_never_allocates_on_the_audio_thread() {
     }
     assert_eq!(mm_testing::allocations() - before, 0);
 }
+
+#[test]
+fn replacing_the_events_keeps_what_sounds_and_allocates_nothing() {
+    let log: Log = Arc::new(Mutex::new(Vec::with_capacity(100)));
+    let off = Arc::new(Mutex::new(0));
+    let probe = Probe {
+        rendered: 0,
+        log: log.clone(),
+        notes_off: off.clone(),
+    };
+    let note = |frame, key| FrameEvent {
+        frame,
+        msg: MidiMessage::NoteOn {
+            channel: 0,
+            key,
+            velocity: 100,
+        },
+    };
+    let mut node = MidiNode::new(probe, vec![note(0, 60)]);
+    let mut events = node.events_handle();
+    let mut g = GraphBuilder::new();
+    let n = g.add(node);
+    let mut g = g.compile(n, 512).unwrap();
+    g.process_at(0, 512).unwrap();
+    let released = *off.lock().unwrap();
+
+    assert!(events.set(vec![note(0, 60), note(600, 64), note(1200, 67)]));
+    let before = mm_testing::allocations();
+    g.process_at(512, 512).unwrap();
+    assert_eq!(mm_testing::allocations() - before, 0);
+    // No jump: nothing was released, and only what lies ahead is played.
+    assert_eq!(*off.lock().unwrap(), released);
+    assert_eq!(log.lock().unwrap().len(), 2);
+    assert_eq!(log.lock().unwrap()[1], (600, note(600, 64).msg));
+
+    // Replacements that are never taken fill up rather than block.
+    let taken = (0..10).filter(|_| events.set(Vec::new())).count();
+    assert!((1..10).contains(&taken), "{taken}");
+    g.process_at(1024, 512).unwrap();
+    assert_eq!(log.lock().unwrap().len(), 2, "the last list is empty");
+    assert!(events.set(Vec::new()));
+}
