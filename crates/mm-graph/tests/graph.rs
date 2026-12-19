@@ -203,3 +203,23 @@ fn fader_output_does_not_depend_on_the_block_size() {
     // The change lands at frame 600 in both renders.
     assert_eq!(render(100), render(200));
 }
+
+#[test]
+fn a_meter_reads_each_side_and_starts_over() {
+    let handle = MeterHandle::new();
+    let mut meter = PeakMeter::new(handle.clone());
+    let input = Buf {
+        l: vec![0.5, -0.5, 0.5, -0.5],
+        r: vec![0.0, -0.8, 0.0, 0.0],
+    };
+    let mut out = Buf {
+        l: vec![0.0; 4],
+        r: vec![0.0; 4],
+    };
+    meter.process(&input, &mut out, 4);
+    let level = handle.take_stereo();
+    assert_eq!(level.peak, [0.5, 0.8]);
+    assert!((level.rms[0] - 0.5).abs() < 1e-6, "{level:?}");
+    assert!((level.rms[1] - 0.4).abs() < 1e-6, "{level:?}");
+    assert_eq!(handle.take_stereo(), StereoLevel::default());
+}

@@ -557,29 +557,62 @@ impl Node for Fader {
     }
 }
 
-/// Reads the loudest sample seen since the last `take`. Shared between the
-/// audio thread (which writes) and the UI (which reads), with no locks.
+/// What a meter saw since it was last read: left then right, linear.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct StereoLevel {
+    /// The loudest sample.
+    pub peak: [f32; 2],
+    /// The RMS of the loudest block.
+    pub rms: [f32; 2],
+}
+
+/// Reads the levels seen since the last `take`. Shared between the audio thread
+/// (which writes) and the UI (which reads), with no locks.
 #[derive(Clone, Default)]
-pub struct MeterHandle(Arc<AtomicU32>);
+pub struct MeterHandle(Arc<[AtomicU32; 4]>);
 
 impl MeterHandle {
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Raise the stored peak to at least `peak` (linear, non-negative).
-    /// Non-finite values are ignored. Real-time safe.
+    /// Raise the stored peak of both sides to at least `peak` (linear,
+    /// non-negative). Non-finite values are ignored. Real-time safe.
     pub fn record(&self, peak: f32) {
-        // Non-negative floats order the same as their bit patterns, so an
-        // integer max is a float max.
-        if peak.is_finite() && peak >= 0.0 {
-            self.0.fetch_max(peak.to_bits(), Ordering::Relaxed);
+        self.raise(0, peak);
+        self.raise(1, peak);
+    }
+
+    /// Raise the stored peaks and mean squares to at least these. Real-time safe.
+    fn record_block(&self, block: [f32; 4]) {
+        for (at, value) in block.into_iter().enumerate() {
+            self.raise(at, value);
         }
     }
 
-    /// Peak absolute sample value (linear) since the previous call, then reset.
+    fn raise(&self, at: usize, value: f32) {
+        // Non-negative floats order the same as their bit patterns, so an
+        // integer max is a float max.
+        if value.is_finite() && value >= 0.0 {
+            self.0[at].fetch_max(value.to_bits(), Ordering::Relaxed);
+        }
+    }
+
+    /// Peak absolute sample value (linear) of either side since the previous
+    /// call, then reset.
     pub fn take(&self) -> f32 {
-        f32::from_bits(self.0.swap(0, Ordering::Relaxed))
+        let level = self.take_stereo();
+        level.peak[0].max(level.peak[1])
+    }
+
+    /// Both sides' peak and RMS since the previous call, then reset.
+    pub fn take_stereo(&self) -> StereoLevel {
+        let [l, r, square_l, square_r] =
+            std::array::from_fn(|at| f32::from_bits(self.0[at].swap(0, Ordering::Relaxed)));
+        StereoLevel {
+            peak: [l, r],
+            rms: [f32::sqrt(square_l), f32::sqrt(square_r)],
+        }
     }
 }
 
@@ -591,7 +624,7 @@ const HELD_PEAKS: usize = 512;
 pub struct PeakMeter {
     peak: MeterHandle,
     /// Peaks waiting to be heard, with the frame count they are due at.
-    held: [(u64, f32); HELD_PEAKS],
+    held: [(u64, [f32; 4]); HELD_PEAKS],
     first: usize,
     len: usize,
     clock: u64,
@@ -602,7 +635,7 @@ impl PeakMeter {
     pub fn new(handle: MeterHandle) -> Self {
         Self {
             peak: handle,
-            held: [(0, 0.0); HELD_PEAKS],
+            held: [(0, [0.0; 4]); HELD_PEAKS],
             first: 0,
             len: 0,
             clock: 0,
@@ -611,7 +644,7 @@ impl PeakMeter {
     }
 
     fn release(&mut self) {
-        self.peak.record(self.held[self.first].1);
+        self.peak.record_block(self.held[self.first].1);
         self.first = (self.first + 1) % HELD_PEAKS;
         self.len -= 1;
     }
@@ -619,18 +652,20 @@ impl PeakMeter {
 
 impl Node for PeakMeter {
     fn process(&mut self, input: &Buf, out: &mut Buf, frames: usize) {
-        let mut peak = 0.0f32;
+        let (mut peak, mut square) = ([0.0f32; 2], [0.0f32; 2]);
         for i in 0..frames {
             let (l, r) = (input.l[i], input.r[i]);
             out.l[i] = l;
             out.r[i] = r;
-            peak = peak.max(l.abs()).max(r.abs());
+            peak = [peak[0].max(l.abs()), peak[1].max(r.abs())];
+            square = [square[0] + l * l, square[1] + r * r];
         }
+        let count = frames.max(1) as f32;
         if self.len == HELD_PEAKS {
             self.release();
         }
         let due = self.clock + self.wait as u64;
-        self.held[(self.first + self.len) % HELD_PEAKS] = (due, peak);
+        self.held[(self.first + self.len) % HELD_PEAKS] = (due, [peak[0], peak[1], square[0] / count, square[1] / count]);
         self.len += 1;
         self.clock += frames as u64;
         while self.len > 0 && self.held[self.first].0 < self.clock {
