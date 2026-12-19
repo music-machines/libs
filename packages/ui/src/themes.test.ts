@@ -34,6 +34,12 @@ describe("themes", () => {
     for (const p of palettes) expect(styles).toContain(`./themes/${p.id}.css`);
   });
 
+  it("the controls use no colour the palettes do not define", () => {
+    const used = [...read("./controls.css").matchAll(/var\(--mm-([\w-]+)\)/g)].map((m) => m[1]!);
+    const known = new Set([...palettes[0]!.colours.keys(), ...[...read("./tokens.css").matchAll(/--mm-([\w-]+):/g)].map((m) => m[1]!)]);
+    expect(used.filter((v) => !known.has(v))).toEqual([]);
+  });
+
   // Labels in the old interface were too faint to read.
   it.each(palettes)("$id: text and labels are readable on every surface", ({ colours }) => {
     const c = (name: string) => colours.get(name)!;

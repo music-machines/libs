@@ -1,0 +1,43 @@
+/* The base controls. Colours come only from the semantic variables in themes/. */
+.mm-toggle { display: inline-flex; align-items: center; justify-content: center; gap: var(--mm-space-1); padding: 0; border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text-dim); font: 600 var(--mm-text-s) var(--mm-font-ui); cursor: pointer; transition: background var(--mm-transition), color var(--mm-transition); }
+.mm-toggle-s { min-width: var(--mm-control-s); height: var(--mm-control-s); }
+.mm-toggle-s svg { width: var(--mm-icon-s); height: var(--mm-icon-s); }
+.mm-toggle-m { min-width: var(--mm-control-m); height: var(--mm-control-m); }
+.mm-toggle-m svg { width: var(--mm-icon-m); height: var(--mm-icon-m); }
+.mm-toggle-l { min-width: var(--mm-control-l); height: var(--mm-control-l); }
+.mm-toggle-l svg { width: var(--mm-icon-m); height: var(--mm-icon-m); }
+/* Hover applies to buttons that are off; an on button keeps its colour and only brightens. */
+.mm-toggle:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--mm-surface-3); color: var(--mm-text); }
+.mm-toggle[aria-pressed="true"]:hover:not(:disabled) { filter: brightness(1.12); }
+.mm-toggle:disabled { opacity: 0.4; cursor: default; }
+.mm-toggle:focus-visible, .mm-tab:focus-visible, .mm-menubar-trigger:focus-visible { outline: 2px solid var(--mm-accent); outline-offset: -2px; }
+.mm-toggle[aria-pressed="true"] { background: var(--mm-surface-3); color: var(--mm-text); }
+.mm-toggle.mm-tone-accent[aria-pressed="true"] { color: var(--mm-accent); }
+.mm-toggle.mm-tone-record, .mm-toggle.mm-tone-record:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--mm-record); }
+.mm-toggle.mm-tone-record[aria-pressed="true"], .mm-toggle.mm-tone-arm[aria-pressed="true"] { background: var(--mm-arm); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-cycle[aria-pressed="true"] { background: var(--mm-cycle); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-solo[aria-pressed="true"] { background: var(--mm-solo); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-mute[aria-pressed="true"] { background: var(--mm-mute); color: var(--mm-on-color); }
+
+.mm-tooltip { display: flex; gap: var(--mm-space-2); align-items: center; z-index: 100; padding: var(--mm-space-1) var(--mm-space-2); border: 1px solid var(--mm-border-strong); border-radius: var(--mm-radius-1); background: var(--mm-surface-3); color: var(--mm-text); font: var(--mm-text-s) var(--mm-font-ui); }
+.mm-tooltip kbd, .mm-menu kbd { font: var(--mm-text-s) var(--mm-font-ui); color: var(--mm-text-dim); }
+
+.mm-menubar { display: flex; gap: var(--mm-space-1); }
+.mm-menubar-trigger { padding: var(--mm-space-1) var(--mm-space-2); border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text); font: var(--mm-text-m) var(--mm-font-ui); cursor: default; }
+.mm-menubar-trigger:hover, .mm-menubar-trigger[data-state="open"] { background: var(--mm-surface-3); }
+.mm-menu { z-index: 90; min-width: 200px; padding: var(--mm-space-1); border: 1px solid var(--mm-border-strong); border-radius: var(--mm-radius-2); background: var(--mm-surface-2); color: var(--mm-text); font: var(--mm-text-m) var(--mm-font-ui); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); }
+.mm-menu-item { display: flex; align-items: center; gap: var(--mm-space-3); position: relative; padding: var(--mm-space-1) var(--mm-space-2) var(--mm-space-1) var(--mm-space-6); border-radius: var(--mm-radius-1); outline: none; cursor: default; }
+.mm-menu-label { flex: 1; }
+.mm-menu-tick { position: absolute; left: var(--mm-space-2); display: inline-flex; }
+.mm-menu-item[data-highlighted] { background: var(--mm-accent); color: var(--mm-on-accent); }
+.mm-menu-item[data-highlighted] kbd { color: var(--mm-on-accent); }
+.mm-menu-item[data-disabled] { color: var(--mm-text-faint); }
+.mm-menu-separator { height: 1px; margin: var(--mm-space-1) var(--mm-space-2); background: var(--mm-border); }
+
+.mm-tabs { display: flex; flex-direction: column; min-height: 0; }
+.mm-tabs-list { display: flex; gap: var(--mm-space-1); padding: var(--mm-space-1) var(--mm-space-2); border-bottom: 1px solid var(--mm-border); background: var(--mm-surface-1); }
+.mm-tab { padding: var(--mm-space-1) var(--mm-space-3); border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text-dim); font: var(--mm-text-m) var(--mm-font-ui); cursor: pointer; }
+.mm-tab:hover { color: var(--mm-text); }
+.mm-tab[data-state="active"] { background: var(--mm-surface-3); color: var(--mm-text); box-shadow: inset 0 -2px var(--mm-accent); }
+.mm-tabs-panel { flex: 1; min-height: 0; overflow: auto; }
+.mm-tabs-panel[data-state="inactive"] { display: none; }
