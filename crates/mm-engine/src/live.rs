@@ -195,6 +195,11 @@ impl Transport {
         self.loop_seq.fetch_add(1, Ordering::Release);
     }
 
+    /// How many times the playhead has gone round a loop so far; it only rises.
+    pub fn loops(&self) -> u64 {
+        self.loops.load(Ordering::Relaxed)
+    }
+
     /// The current loop range, if one is set.
     pub fn loop_range(&self) -> Option<LoopRange> {
         // Wait-free: if a writer is mid-update, report no loop for this call.
