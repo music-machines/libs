@@ -15,7 +15,10 @@ import { IconToggle, PlayIcon, setTheme, UiProvider } from "@mm/ui";
   Tests check that labels stay readable.
 - **Icons** are [Phosphor](https://phosphoricons.com), re-exported from `icons.ts`. Phosphor has a
   solid weight for transport and on states, and has the studio glyphs (metronome, faders, piano keys).
-- **Controls:** `IconToggle`, `Tooltip`, `Menu`, `MenuBar`, `Tabs`. Menus, tabs and tooltips are
+- **Controls:** `IconToggle`, `Tooltip`, `Menu`, `MenuBar`, `ContextMenu`, `Tabs`. Menus, tabs and tooltips are
   [Radix](https://www.radix-ui.com/primitives) primitives with our styling, for their keyboard
   handling, focus and placement. The toggle is a plain button: `aria-pressed` needs no library.
   `UiProvider` goes around the application, for the tooltips.
+- **Studio controls:** `Knob`, `Fader` (`flat`, or `console` which looks like a mixer's) and
+  `Meter` (peak, RMS and hold). Fader and meter share one dB scale (`dbToPosition`), so their marks
+  line up. Knob and fader are sliders to a screen reader and take the arrow keys.

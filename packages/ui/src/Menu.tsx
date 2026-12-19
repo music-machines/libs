@@ -1,3 +1,4 @@
+import * as Context from "@radix-ui/react-context-menu";
 import * as Dropdown from "@radix-ui/react-dropdown-menu";
 import * as Menubar from "@radix-ui/react-menubar";
 import type { ReactNode } from "react";
@@ -72,6 +73,20 @@ export function Menu({ trigger, items }: { trigger: ReactNode; items: MenuItem[]
         </Dropdown.Content>
       </Dropdown.Portal>
     </Dropdown.Root>
+  );
+}
+
+/** What a right click on `children` offers. `children` must be able to take a ref. */
+export function ContextMenu({ children, items }: { children: ReactNode; items: MenuItem[] }) {
+  return (
+    <Context.Root>
+      <Context.Trigger asChild>{children}</Context.Trigger>
+      <Context.Portal>
+        <Context.Content className="mm-menu">
+          <Items parts={Context} items={items} />
+        </Context.Content>
+      </Context.Portal>
+    </Context.Root>
   );
 }
 

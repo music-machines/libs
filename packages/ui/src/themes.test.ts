@@ -36,7 +36,9 @@ describe("themes", () => {
 
   it("the controls use no colour the palettes do not define", () => {
     const used = [...read("./controls.css").matchAll(/var\(--mm-([\w-]+)\)/g)].map((m) => m[1]!);
-    const known = new Set([...palettes[0]!.colours.keys(), ...[...read("./tokens.css").matchAll(/--mm-([\w-]+):/g)].map((m) => m[1]!)]);
+    const declared = (file: string) => [...read(file).matchAll(/--mm-([\w-]+):/g)].map((m) => m[1]!);
+    // `at` is set by the fader itself.
+    const known = new Set([...palettes[0]!.colours.keys(), ...declared("./tokens.css"), ...declared("./controls.css"), "at"]);
     expect(used.filter((v) => !known.has(v))).toEqual([]);
   });
 

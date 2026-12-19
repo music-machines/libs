@@ -26,4 +26,9 @@ export { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
 export { TimerIcon as CountInIcon } from "@phosphor-icons/react/dist/csr/Timer";
 export { WaveformIcon } from "@phosphor-icons/react/dist/csr/Waveform";
 export { WrenchIcon as ToolbarIcon } from "@phosphor-icons/react/dist/csr/Wrench";
+// Track types.
+export { DiscIcon as DrumsIcon } from "@phosphor-icons/react/dist/csr/Disc";
+export { GitMergeIcon as BusIcon } from "@phosphor-icons/react/dist/csr/GitMerge";
+export { GuitarIcon } from "@phosphor-icons/react/dist/csr/Guitar";
+export { SpeakerHighIcon as OutputIcon } from "@phosphor-icons/react/dist/csr/SpeakerHigh";
 export type { Icon } from "@phosphor-icons/react/dist/lib/types";
