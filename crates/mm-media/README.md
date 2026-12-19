@@ -89,3 +89,4 @@ audio thread reads without blocking; keep it filled from another thread with a
 `load_streaming_with` loads one file that way with progress, cancellation and a
 length limit, and `StreamFile::open` reads audio that is already on disk as raw
 32-bit floats (the data of a float WAV file) without copying it.
+`resample_streaming` converts the rate of any source the same way.

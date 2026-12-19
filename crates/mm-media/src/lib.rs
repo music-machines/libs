@@ -222,32 +222,9 @@ pub fn load_streaming_with(
     progress: &mut Progress,
 ) -> Result<Streamed> {
     let path = path.as_ref();
-    let &Streaming {
-        sample_rate,
-        over_frames,
-        max_seconds,
-        dir,
-    } = how;
-    let mut clip = AudioClip {
-        sample_rate,
-        l: Vec::new(),
-        r: Vec::new(),
-    };
-    let mut disk: Option<StreamWriter> = None;
-    let mut keep = |l: &[f32], r: &[f32]| -> Result<()> {
-        if let Some(writer) = &mut disk {
-            return writer.push(l, r);
-        }
-        clip.l.extend_from_slice(l);
-        clip.r.extend_from_slice(r);
-        if clip.frames() as u64 > over_frames {
-            let mut writer = StreamWriter::create(dir, sample_rate)?;
-            writer.push(&clip.l, &clip.r)?;
-            (clip.l, clip.r) = (Vec::new(), Vec::new());
-            disk = Some(writer);
-        }
-        Ok(())
-    };
+    let max_seconds = how.max_seconds;
+    let mut keeping = Keeping::new(how);
+    let mut keep = |l: &[f32], r: &[f32]| keeping.push(l, r);
     let mut converter: Option<resample::Converter> = None;
     let mut taken = 0u64;
     let (source_rate, channels) = decode_each(path, progress, &mut |rate, l, r| {
@@ -259,7 +236,7 @@ pub fn load_streaming_with(
             ));
         }
         if converter.is_none() {
-            converter = Some(resample::Converter::new(rate, sample_rate)?);
+            converter = Some(resample::Converter::new(rate, how.sample_rate)?);
         }
         let converter = converter.as_mut().expect("just made");
         converter.push(l, r, &mut keep)
@@ -268,13 +245,88 @@ pub fn load_streaming_with(
         converter.finish(&mut keep)?;
     }
     Ok(Streamed {
-        audio: match disk {
-            Some(writer) => Loaded::Disk(writer.finish()?),
-            None => Loaded::Memory(clip),
-        },
+        audio: keeping.finish()?,
         channels,
         source_rate,
     })
+}
+
+/// Convert audio at `from_rate` to `how.sample_rate`, keeping the result as
+/// [`load_streaming`] would, so that neither has to be whole in memory.
+/// `how.max_seconds` is not applied.
+pub fn resample_streaming(
+    source: &dyn SampleSource,
+    from_rate: u32,
+    how: &Streaming,
+    progress: &mut Progress,
+) -> Result<Loaded> {
+    const BLOCK: u64 = 16 * 1024;
+    let mut keeping = Keeping::new(how);
+    let mut keep = |l: &[f32], r: &[f32]| keeping.push(l, r);
+    let mut converter = resample::Converter::new(from_rate, how.sample_rate)?;
+    let (mut l, mut r) = (vec![0.0; BLOCK as usize], vec![0.0; BLOCK as usize]);
+    let frames = source.frames();
+    let mut at = 0;
+    while at < frames {
+        if !progress(at as f32 / frames as f32) {
+            return Err(Cancelled.into());
+        }
+        let n = (frames - at).min(BLOCK) as usize;
+        source.read(at, &mut l[..n], &mut r[..n]);
+        converter.push(&l[..n], &r[..n], &mut keep)?;
+        at += n as u64;
+    }
+    converter.finish(&mut keep)?;
+    if !progress(1.0) {
+        return Err(Cancelled.into());
+    }
+    keeping.finish()
+}
+
+/// Audio being collected: in memory until it grows long, then in a file.
+struct Keeping<'a> {
+    over_frames: u64,
+    dir: &'a Path,
+    clip: AudioClip,
+    disk: Option<StreamWriter>,
+}
+
+impl<'a> Keeping<'a> {
+    fn new(how: &Streaming<'a>) -> Self {
+        Self {
+            over_frames: how.over_frames,
+            dir: how.dir,
+            clip: AudioClip {
+                sample_rate: how.sample_rate,
+                l: Vec::new(),
+                r: Vec::new(),
+            },
+            disk: None,
+        }
+    }
+
+    fn push(&mut self, l: &[f32], r: &[f32]) -> Result<()> {
+        if let Some(writer) = &mut self.disk {
+            return writer.push(l, r);
+        }
+        let clip = &mut self.clip;
+        clip.l.extend_from_slice(l);
+        clip.r.extend_from_slice(r);
+        if clip.frames() as u64 > self.over_frames {
+            let mut writer = StreamWriter::create(self.dir, clip.sample_rate)?;
+            writer.push(&clip.l, &clip.r)?;
+            (clip.l, clip.r) = (Vec::new(), Vec::new());
+            self.disk = Some(writer);
+        }
+        Ok(())
+    }
+
+    fn finish(self) -> Result<Loaded> {
+        Ok(match self.disk {
+            Some(writer) => Loaded::Disk(writer.finish()?),
+            None => Loaded::Memory(self.clip),
+        })
+    }
 }
 
 /// Decoded audio, keyed by a name the caller chooses.
@@ -547,6 +599,27 @@ mod tests {
             ..how
         };
         assert!(load_streaming_with(&p, &short, &mut |_| true).is_err());
+    }
+
+    #[test]
+    fn resampling_through_disk_gives_what_resampling_in_memory_does() {
+        let dir = mm_testdir::TestDir::new("mm-media");
+        let clip = AudioClip {
+            sample_rate: 44_100,
+            l: (0..50_000).map(|i| (i as f32 * 0.01).sin() * 0.4).collect(),
+            r: (0..50_000).map(|i| (i as f32 * 0.02).sin() * 0.3).collect(),
+        };
+        let how = Streaming {
+            sample_rate: 48_000,
+            over_frames: 100,
+            max_seconds: u64::MAX,
+            dir: dir.path(),
+        };
+        let Loaded::Disk(file) = resample_streaming(&clip, 44_100, &how, &mut |_| true).unwrap()
+        else {
+            panic!("kept in memory");
+        };
+        assert_eq!(file.load().unwrap(), resample(&clip, 48_000).unwrap());
     }
 
     #[test]
