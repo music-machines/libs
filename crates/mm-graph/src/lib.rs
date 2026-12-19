@@ -665,7 +665,10 @@ impl Node for PeakMeter {
             self.release();
         }
         let due = self.clock + self.wait as u64;
-        self.held[(self.first + self.len) % HELD_PEAKS] = (due, [peak[0], peak[1], square[0] / count, square[1] / count]);
+        self.held[(self.first + self.len) % HELD_PEAKS] = (
+            due,
+            [peak[0], peak[1], square[0] / count, square[1] / count],
+        );
         self.len += 1;
         self.clock += frames as u64;
         while self.len > 0 && self.held[self.first].0 < self.clock {
