@@ -1,0 +1,34 @@
+:root[data-theme="tokyo-night"] {
+  color-scheme: dark;
+  --mm-surface-0: #13141c;
+  --mm-surface-1: #16161e;
+  --mm-surface-2: #1f2030;
+  --mm-surface-3: #2b3048;
+  --mm-border: #343a55;
+  --mm-border-strong: #4a5277;
+  --mm-text: #c0caf5;
+  --mm-text-dim: #9aa5ce;
+  --mm-text-faint: #626a94;
+  --mm-accent: #7aa2f7;
+  --mm-on-accent: #10121c;
+  --mm-record: #f7768e;
+  --mm-cycle: #e0af68;
+  --mm-solo: #e0af68;
+  --mm-mute: #7dcfff;
+  --mm-arm: #f7768e;
+  --mm-meter-low: #9ece6a;
+  --mm-meter-mid: #e0af68;
+  --mm-meter-high: #f7768e;
+  --mm-lcd-bg: #0f1017;
+  --mm-lcd-text: #7dcfff;
+  --mm-playhead: #d5ddfa;
+  --mm-track-1: #f7768e;
+  --mm-track-2: #ff9e64;
+  --mm-track-3: #e0af68;
+  --mm-track-4: #9ece6a;
+  --mm-track-5: #73daca;
+  --mm-track-6: #7aa2f7;
+  --mm-track-7: #bb9af7;
+  --mm-track-8: #e58fc7;
+  --mm-on-color: #10121c;
+}

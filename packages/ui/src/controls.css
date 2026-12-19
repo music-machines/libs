@@ -1,0 +1,91 @@
+/* The base controls. Colours come only from the semantic variables in themes/. */
+.mm-toggle { display: inline-flex; align-items: center; justify-content: center; gap: var(--mm-space-1); padding: 0; border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text-dim); font: 600 var(--mm-text-s) var(--mm-font-ui); cursor: pointer; transition: background var(--mm-transition), color var(--mm-transition); }
+.mm-toggle-s { min-width: var(--mm-control-s); height: var(--mm-control-s); }
+.mm-toggle-s svg { width: var(--mm-icon-s); height: var(--mm-icon-s); }
+.mm-toggle-m { min-width: var(--mm-control-m); height: var(--mm-control-m); }
+.mm-toggle-m svg { width: var(--mm-icon-m); height: var(--mm-icon-m); }
+.mm-toggle-l { min-width: var(--mm-control-l); height: var(--mm-control-l); }
+.mm-toggle-l svg { width: var(--mm-icon-m); height: var(--mm-icon-m); }
+/* Hover applies to buttons that are off; an on button keeps its colour and only brightens. */
+.mm-toggle:hover:not(:disabled):not([aria-pressed="true"]) { background: var(--mm-surface-3); color: var(--mm-text); }
+.mm-toggle[aria-pressed="true"]:hover:not(:disabled) { filter: brightness(1.12); }
+.mm-toggle:disabled { opacity: 0.4; cursor: default; }
+.mm-toggle:focus-visible, .mm-tab:focus-visible, .mm-menubar-trigger:focus-visible { outline: 2px solid var(--mm-accent); outline-offset: -2px; }
+.mm-toggle[aria-pressed="true"] { background: var(--mm-surface-3); color: var(--mm-text); }
+.mm-toggle.mm-tone-accent[aria-pressed="true"] { color: var(--mm-accent); }
+.mm-toggle.mm-tone-record, .mm-toggle.mm-tone-record:hover:not(:disabled):not([aria-pressed="true"]) { color: var(--mm-record); }
+.mm-toggle.mm-tone-record[aria-pressed="true"], .mm-toggle.mm-tone-arm[aria-pressed="true"] { background: var(--mm-arm); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-cycle[aria-pressed="true"] { background: var(--mm-cycle); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-solo[aria-pressed="true"] { background: var(--mm-solo); color: var(--mm-on-color); }
+.mm-toggle.mm-tone-mute[aria-pressed="true"] { background: var(--mm-mute); color: var(--mm-on-color); }
+
+.mm-tooltip { display: flex; gap: var(--mm-space-2); align-items: center; z-index: 100; padding: var(--mm-space-1) var(--mm-space-2); border: 1px solid var(--mm-border-strong); border-radius: var(--mm-radius-1); background: var(--mm-surface-3); color: var(--mm-text); font: var(--mm-text-s) var(--mm-font-ui); }
+.mm-tooltip kbd, .mm-menu kbd { font: var(--mm-text-s) var(--mm-font-ui); color: var(--mm-text-dim); }
+
+.mm-menubar { display: flex; gap: var(--mm-space-1); }
+.mm-menubar-trigger { padding: var(--mm-space-1) var(--mm-space-2); border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text); font: var(--mm-text-m) var(--mm-font-ui); cursor: default; }
+.mm-menubar-trigger:hover, .mm-menubar-trigger[data-state="open"] { background: var(--mm-surface-3); }
+.mm-menu { z-index: 90; min-width: 200px; padding: var(--mm-space-1); border: 1px solid var(--mm-border-strong); border-radius: var(--mm-radius-2); background: var(--mm-surface-2); color: var(--mm-text); font: var(--mm-text-m) var(--mm-font-ui); box-shadow: 0 8px 24px rgb(0 0 0 / 45%); }
+.mm-menu-item { display: flex; align-items: center; gap: var(--mm-space-3); position: relative; padding: var(--mm-space-1) var(--mm-space-2) var(--mm-space-1) var(--mm-space-6); border-radius: var(--mm-radius-1); outline: none; cursor: default; }
+.mm-menu-label { flex: 1; }
+.mm-menu-tick { position: absolute; left: var(--mm-space-2); display: inline-flex; }
+.mm-menu-item[data-highlighted] { background: var(--mm-accent); color: var(--mm-on-accent); }
+.mm-menu-item[data-highlighted] kbd { color: var(--mm-on-accent); }
+.mm-menu-item[data-disabled] { color: var(--mm-text-faint); }
+.mm-menu-separator { height: 1px; margin: var(--mm-space-1) var(--mm-space-2); background: var(--mm-border); }
+
+.mm-tabs { display: flex; flex-direction: column; min-height: 0; }
+.mm-tabs-list { display: flex; gap: var(--mm-space-1); padding: var(--mm-space-1) var(--mm-space-2); border-bottom: 1px solid var(--mm-border); background: var(--mm-surface-1); }
+.mm-tab { padding: var(--mm-space-1) var(--mm-space-3); border: 0; border-radius: var(--mm-radius-1); background: transparent; color: var(--mm-text-dim); font: var(--mm-text-m) var(--mm-font-ui); cursor: pointer; }
+.mm-tab:hover { color: var(--mm-text); }
+.mm-tab[data-state="active"] { background: var(--mm-surface-3); color: var(--mm-text); box-shadow: inset 0 -2px var(--mm-accent); }
+.mm-tabs-panel { flex: 1; min-height: 0; overflow: auto; }
+.mm-tabs-panel[data-state="inactive"] { display: none; }
+
+.mm-knob { position: relative; flex: none; border-radius: var(--mm-radius-full); cursor: ns-resize; touch-action: none; outline: none; }
+.mm-knob svg { display: block; width: 100%; height: 100%; fill: none; stroke-linecap: round; }
+.mm-knob-rail { stroke: var(--mm-surface-0); stroke-width: 3; }
+.mm-knob-arc { stroke: var(--mm-accent); stroke-width: 3; }
+.mm-knob svg .mm-knob-cap { fill: var(--mm-surface-3); stroke: var(--mm-border-strong); stroke-width: 1; }
+.mm-knob-pointer { stroke: var(--mm-text); stroke-width: 2; }
+.mm-knob:focus-visible { outline: 2px solid var(--mm-accent); }
+
+/* A fader's travel, and the meter and scale beside it, leave half a cap free at each end. */
+.mm-fader, .mm-meter { --mm-inset: 14px; }
+.mm-fader { display: flex; gap: var(--mm-space-1); height: 100%; min-height: 96px; }
+.mm-scale { position: relative; width: 16px; margin: var(--mm-inset, 14px) 0; color: var(--mm-text-dim); font: var(--mm-text-xs) var(--mm-font-ui); font-variant-numeric: tabular-nums; }
+.mm-scale span { position: absolute; right: 0; transform: translateY(50%); }
+.mm-fader-hit { display: flex; justify-content: center; width: 30px; padding: var(--mm-inset) 0; cursor: ns-resize; touch-action: none; outline: none; }
+.mm-fader-hit:focus-visible .mm-fader-cap { outline: 2px solid var(--mm-accent); outline-offset: 1px; }
+.mm-fader-track { position: relative; width: 4px; border-radius: var(--mm-radius-full); background: var(--mm-surface-0); box-shadow: inset 0 0 0 1px var(--mm-border); }
+.mm-fader-cap { position: absolute; left: 50%; bottom: calc(var(--mm-at) * 100%); width: 24px; height: 14px; transform: translate(-50%, 50%); border: 1px solid var(--mm-border-strong); border-radius: var(--mm-radius-1); background: var(--mm-surface-3); }
+.mm-fader-cap::after { content: ""; position: absolute; left: 3px; right: 3px; top: 5px; height: 2px; background: var(--mm-text); }
+
+/* The console fader: a deep slot, tick marks cut into the panel and a tall ridged cap. */
+.mm-fader-console .mm-fader-hit { width: 36px; background: repeating-linear-gradient(to bottom, var(--mm-border-strong) 0 1px, transparent 1px 10%) center var(--mm-inset) / 100% calc(100% - 2 * var(--mm-inset)) no-repeat; }
+.mm-fader-console .mm-fader-track { width: 6px; border-radius: 3px; background: #000; box-shadow: 0 0 0 3px var(--mm-surface-2), inset 0 2px 4px #000, 0 1px 0 3px var(--mm-border-strong); }
+.mm-fader-console .mm-fader-cap {
+  width: 26px; height: 46px; border: 0; border-radius: 3px;
+  background:
+    linear-gradient(to bottom, transparent 21px, var(--mm-on-color) 21px 22px, var(--mm-text) 22px 24px, var(--mm-on-color) 24px 25px, transparent 25px),
+    repeating-linear-gradient(to bottom, rgb(255 255 255 / 14%) 0 1px, rgb(0 0 0 / 35%) 1px 2px, transparent 2px 5px),
+    linear-gradient(to bottom, #6a6e76 0, #3c3f45 14%, #24262a 46%, #4a4e55 54%, #2b2d31 86%, #17181b 100%);
+  box-shadow: 0 6px 8px rgb(0 0 0 / 55%), 0 1px 1px rgb(0 0 0 / 80%), inset 0 1px 0 rgb(255 255 255 / 30%), inset 1px 0 0 rgb(255 255 255 / 10%), inset -1px 0 0 rgb(0 0 0 / 40%);
+}
+.mm-fader-console .mm-fader-cap::after { display: none; }
+.mm-fader-console { --mm-inset: 24px; }
+.mm-fader-console ~ .mm-meter { --mm-inset: 24px; }
+
+.mm-meter { display: flex; gap: 2px; height: 100%; padding: var(--mm-inset) 0; }
+.mm-meter-bar { position: relative; width: 5px; height: 100%; overflow: hidden; border-radius: 2px; background: linear-gradient(to top, var(--mm-meter-low) 0 56%, var(--mm-meter-mid) 68% 78%, var(--mm-meter-high) 80%); }
+.mm-meter-cover { position: absolute; top: 0; left: 0; right: 0; }
+.mm-meter-peak { background: var(--mm-surface-0); }
+/* Between RMS and peak the colour shows through, dimmed. */
+.mm-meter-rms { background: var(--mm-surface-0); opacity: 0.6; }
+.mm-meter-hold { position: absolute; left: 0; right: 0; height: 2px; background: var(--mm-text); }
+
+/* A short fader has room for only some of its marks. */
+.mm-scale { container-type: size; }
+@container (max-height: 170px) {
+  .mm-scale span.mm-scale-minor { display: none; }
+}

@@ -1,0 +1,35 @@
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --mm-surface-0: #141517;
+  --mm-surface-1: #1c1e21;
+  --mm-surface-2: #26282d;
+  --mm-surface-3: #33363c;
+  --mm-border: #3a3d44;
+  --mm-border-strong: #565a63;
+  --mm-text: #e8e9ec;
+  --mm-text-dim: #adb1b9;
+  --mm-text-faint: #6f737b;
+  --mm-accent: #4c9dff;
+  --mm-on-accent: #06101d;
+  --mm-record: #ff5247;
+  --mm-cycle: #e8b93a;
+  --mm-solo: #f2d04b;
+  --mm-mute: #4fb6ea;
+  --mm-arm: #ff6b60;
+  --mm-meter-low: #4cc36a;
+  --mm-meter-mid: #e8c547;
+  --mm-meter-high: #ff5247;
+  --mm-lcd-bg: #0c1216;
+  --mm-lcd-text: #bfe9ff;
+  --mm-playhead: #f4f5f7;
+  --mm-track-1: #e5705f;
+  --mm-track-2: #e39a45;
+  --mm-track-3: #d6bf4a;
+  --mm-track-4: #72bd6b;
+  --mm-track-5: #45b5aa;
+  --mm-track-6: #559fdd;
+  --mm-track-7: #9a86dd;
+  --mm-track-8: #d678b0;
+  --mm-on-color: #14161a;
+}
