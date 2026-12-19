@@ -47,6 +47,7 @@ pub struct Transport {
     clock_loops: AtomicU64,
     // Times the playhead has gone round the loop; only the audio thread writes it.
     loops: AtomicU64,
+    runs: AtomicU64,
     // For [`Transport::heard_position`]: the graph's latency, where the current
     // run of playback started, and whether it has looped since.
     latency: AtomicU64,
@@ -81,6 +82,7 @@ impl Transport {
             clock_block: AtomicU64::new(0),
             clock_loops: AtomicU64::new(0),
             loops: AtomicU64::new(0),
+            runs: AtomicU64::new(0),
             latency: AtomicU64::new(0),
             run_start: AtomicU64::new(0),
             looped: AtomicBool::new(false),
@@ -198,6 +200,12 @@ impl Transport {
     /// How many times the playhead has gone round a loop so far; it only rises.
     pub fn loops(&self) -> u64 {
         self.loops.load(Ordering::Relaxed)
+    }
+
+    /// How many runs of playback have begun: one each time it starts, and one
+    /// for each seek while playing. Going round a loop is the same run.
+    pub fn runs(&self) -> u64 {
+        self.runs.load(Ordering::Relaxed)
     }
 
     /// The current loop range, if one is set.
@@ -442,6 +450,7 @@ impl GraphPlayer {
                     graph.flush_delays();
                     self.transport.run_start.store(first, Ordering::Relaxed);
                     self.transport.looped.store(false, Ordering::Relaxed);
+                    self.transport.runs.fetch_add(1, Ordering::Relaxed);
                 }
                 let left = self.transport.count_in_remaining();
                 self.transport

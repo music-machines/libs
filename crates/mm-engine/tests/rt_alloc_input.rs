@@ -98,3 +98,20 @@ fn a_multitrack_callback_does_not_allocate() {
     });
     assert_eq!(total, 0, "stopping");
 }
+
+#[test]
+fn keeping_for_capture_does_not_allocate() {
+    let dir = mm_testdir::TestDir::new("mm-engine-alloc-capture");
+    let stats = std::sync::Arc::new(mm_engine::Stats::default());
+    let (_player, _graph, transport) = mm_engine::live::channel(48_000, 2, stats);
+    transport.play();
+    let mut cfg = RecorderConfig::new(&dir);
+    cfg.transport = Some(transport);
+    let (rec, mut input) = Recorder::new(cfg, 48_000, 4).unwrap();
+    rec.set_capture(&[1, 3]);
+    let block = vec![0.25f32; 512 * 4];
+    input.process(&block);
+    // Enough to overflow the ring if the writer falls behind.
+    let n = count_allocations(|| (0..500).for_each(|_| input.process(&block)));
+    assert_eq!(n, 0);
+}
