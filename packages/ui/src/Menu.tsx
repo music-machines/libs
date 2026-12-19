@@ -62,13 +62,19 @@ function Items({ parts: P, items }: { parts: Parts; items: MenuItem[] }) {
   });
 }
 
+/**
+ * A closed menu does not take the focus back to its trigger. In these applications Space plays;
+ * on a focused trigger it would open the menu again.
+ */
+const letGo = (e: Event) => e.preventDefault();
+
 /** A dropdown under `trigger`, which must be able to take a ref. */
 export function Menu({ trigger, items }: { trigger: ReactNode; items: MenuItem[] }) {
   return (
     <Dropdown.Root>
       <Dropdown.Trigger asChild>{trigger}</Dropdown.Trigger>
       <Dropdown.Portal>
-        <Dropdown.Content className="mm-menu" align="start" sideOffset={4}>
+        <Dropdown.Content className="mm-menu" align="start" sideOffset={4} onCloseAutoFocus={letGo}>
           <Items parts={Dropdown} items={items} />
         </Dropdown.Content>
       </Dropdown.Portal>
@@ -82,7 +88,7 @@ export function ContextMenu({ children, items }: { children: ReactNode; items: M
     <Context.Root>
       <Context.Trigger asChild>{children}</Context.Trigger>
       <Context.Portal>
-        <Context.Content className="mm-menu">
+        <Context.Content className="mm-menu" onCloseAutoFocus={letGo}>
           <Items parts={Context} items={items} />
         </Context.Content>
       </Context.Portal>
@@ -98,7 +104,7 @@ export function MenuBar({ menus }: { menus: { label: string; items: MenuItem[] }
         <Menubar.Menu key={menu.label}>
           <Menubar.Trigger className="mm-menubar-trigger">{menu.label}</Menubar.Trigger>
           <Menubar.Portal>
-            <Menubar.Content className="mm-menu" align="start" sideOffset={4}>
+            <Menubar.Content className="mm-menu" align="start" sideOffset={4} onCloseAutoFocus={letGo}>
               <Items parts={Menubar} items={menu.items} />
             </Menubar.Content>
           </Menubar.Portal>

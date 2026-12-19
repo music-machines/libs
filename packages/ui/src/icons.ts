@@ -26,6 +26,8 @@ export { StopIcon } from "@phosphor-icons/react/dist/csr/Stop";
 export { TimerIcon as CountInIcon } from "@phosphor-icons/react/dist/csr/Timer";
 export { WaveformIcon } from "@phosphor-icons/react/dist/csr/Waveform";
 export { WrenchIcon as ToolbarIcon } from "@phosphor-icons/react/dist/csr/Wrench";
+export { ClockCounterClockwiseIcon as CaptureIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
+export { LightningIcon as LowLatencyIcon } from "@phosphor-icons/react/dist/csr/Lightning";
 // Track types.
 export { DiscIcon as DrumsIcon } from "@phosphor-icons/react/dist/csr/Disc";
 export { GitMergeIcon as BusIcon } from "@phosphor-icons/react/dist/csr/GitMerge";
