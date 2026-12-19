@@ -44,6 +44,9 @@ pub struct Transport {
     clock_nanos: AtomicU64,
     clock_frame: AtomicI64,
     clock_block: AtomicU64,
+    clock_loops: AtomicU64,
+    // Times the playhead has gone round the loop; only the audio thread writes it.
+    loops: AtomicU64,
     // For [`Transport::heard_position`]: the graph's latency, where the current
     // run of playback started, and whether it has looped since.
     latency: AtomicU64,
@@ -76,6 +79,8 @@ impl Transport {
             clock_nanos: AtomicU64::new(0),
             clock_frame: AtomicI64::new(0),
             clock_block: AtomicU64::new(0),
+            clock_loops: AtomicU64::new(0),
+            loops: AtomicU64::new(0),
             latency: AtomicU64::new(0),
             run_start: AtomicU64::new(0),
             looped: AtomicBool::new(false),
@@ -119,6 +124,15 @@ impl Transport {
     /// during a count-in that started at frame 0. `None` when paused, or
     /// before the first callback after playing started.
     pub fn position_at(&self, at: Instant, sample_rate: u32) -> Option<i64> {
+        self.position_and_loops_at(at, sample_rate).map(|p| p.0)
+    }
+
+    /// [`Transport::position_at`], with how many times the playhead had gone
+    /// round a loop by then. The count only rises, so the difference of two
+    /// says how many times round lie between them. A frame just before the
+    /// loop's start, with a count that has just risen, is from the end of the
+    /// time round before.
+    pub fn position_and_loops_at(&self, at: Instant, sample_rate: u32) -> Option<(i64, u64)> {
         if !self.is_playing() {
             return None;
         }
@@ -128,6 +142,7 @@ impl Transport {
             let nanos = self.clock_nanos.load(Ordering::Relaxed);
             let frame = self.clock_frame.load(Ordering::Relaxed);
             let block = self.clock_block.load(Ordering::Relaxed);
+            let loops = self.clock_loops.load(Ordering::Relaxed);
             std::sync::atomic::fence(Ordering::Acquire);
             if before & 1 == 1 || self.clock_seq.load(Ordering::Relaxed) != before {
                 std::hint::spin_loop();
@@ -139,7 +154,8 @@ impl Transport {
             let at = at.saturating_duration_since(self.epoch).as_nanos() as i128;
             let elapsed = (at - nanos as i128) * sample_rate as i128 / 1_000_000_000;
             let graph = i128::from(self.latency());
-            return Some((frame as i128 + elapsed - block as i128 - graph) as i64);
+            let frame = (frame as i128 + elapsed - block as i128 - graph) as i64;
+            return Some((frame, loops));
         }
         None
     }
@@ -152,6 +168,8 @@ impl Transport {
         self.clock_nanos.store(nanos, Ordering::Relaxed);
         self.clock_frame.store(frame, Ordering::Relaxed);
         self.clock_block.store(frames, Ordering::Relaxed);
+        self.clock_loops
+            .store(self.loops.load(Ordering::Relaxed), Ordering::Relaxed);
         self.clock_seq.fetch_add(1, Ordering::Release);
     }
 
@@ -175,6 +193,11 @@ impl Transport {
         self.loop_seq.fetch_add(1, Ordering::AcqRel);
         self.loop_enabled.store(false, Ordering::Relaxed);
         self.loop_seq.fetch_add(1, Ordering::Release);
+    }
+
+    /// How many times the playhead has gone round a loop so far; it only rises.
+    pub fn loops(&self) -> u64 {
+        self.loops.load(Ordering::Relaxed)
     }
 
     /// The current loop range, if one is set.
@@ -468,6 +491,7 @@ impl GraphPlayer {
                         if pos == r.end {
                             pos = r.start;
                             self.transport.looped.store(true, Ordering::Relaxed);
+                            self.transport.loops.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                 }

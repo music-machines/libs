@@ -379,3 +379,23 @@ fn the_heard_position_lags_by_the_graphs_latency() {
     t.pause();
     assert_eq!(t.heard_position(), 1056);
 }
+
+#[test]
+fn the_clock_counts_the_times_round_a_loop() {
+    let (mut p, mut h, t) = setup(2);
+    h.publish(graph(0.0, 0.0, 512));
+    assert!(t.set_loop(0, 700));
+    t.play();
+    let mut buf = vec![0.0f32; 256 * 2];
+    // The count is as of the block's start: blocks of 256 begin at 0, 256, 512,
+    // then 68 on the next time round.
+    let counts: Vec<u64> = (0..7)
+        .map(|_| {
+            p.process(&mut buf);
+            t.position_and_loops_at(std::time::Instant::now(), 48_000)
+                .unwrap()
+                .1
+        })
+        .collect();
+    assert_eq!(counts, [0, 0, 0, 1, 1, 1, 2]);
+}

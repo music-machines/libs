@@ -60,6 +60,36 @@ pub struct MidiNode<I: Instrument> {
     expected: Option<u64>,
     live: Consumer<MidiMessage>,
     live_tx: Option<Producer<MidiMessage>>,
+    /// Event lists to take over, and the way back for the ones replaced, so
+    /// that they are freed off the audio thread.
+    swap: Option<Swap>,
+}
+
+struct Swap {
+    new: Consumer<Vec<FrameEvent>>,
+    old: Producer<Vec<FrameEvent>>,
+}
+
+/// Replaces what a [`MidiNode`] plays while it runs. Unlike building a new
+/// node, sounding notes and their tails carry on.
+pub struct EventsHandle {
+    new: Producer<Vec<FrameEvent>>,
+    old: Consumer<Vec<FrameEvent>>,
+}
+
+/// Replacements that can wait for the audio thread.
+const SWAP_CAPACITY: usize = 4;
+
+impl EventsHandle {
+    /// Play `events`, sorted by frame, from the next block on. What lies
+    /// behind the playhead is heard when it comes round again. `false` if too
+    /// many replacements are waiting, which happens only while audio is not
+    /// running; try again later.
+    pub fn set(&mut self, events: Vec<FrameEvent>) -> bool {
+        debug_assert!(events.windows(2).all(|w| w[0].frame <= w[1].frame));
+        while self.old.pop().is_ok() {}
+        self.new.push(events).is_ok()
+    }
 }
 
 impl<I: Instrument> MidiNode<I> {
@@ -74,6 +104,7 @@ impl<I: Instrument> MidiNode<I> {
             expected: None,
             live: rx,
             live_tx: Some(tx),
+            swap: None,
         }
     }
 
@@ -83,6 +114,33 @@ impl<I: Instrument> MidiNode<I> {
     /// graph.
     pub fn take_live_sender(&mut self) -> Option<Producer<MidiMessage>> {
         self.live_tx.take()
+    }
+
+    /// The handle for replacing the events. Take it before adding the node to
+    /// a graph; taking another leaves the earlier one without effect.
+    pub fn events_handle(&mut self) -> EventsHandle {
+        let (new_tx, new_rx) = RingBuffer::new(SWAP_CAPACITY);
+        // Room for every replacement that can wait, and then some.
+        let (old_tx, old_rx) = RingBuffer::new(SWAP_CAPACITY * 2);
+        self.swap = Some(Swap {
+            new: new_rx,
+            old: old_tx,
+        });
+        EventsHandle {
+            new: new_tx,
+            old: old_rx,
+        }
+    }
+
+    fn take_new_events(&mut self) {
+        let Some(Swap { new, old }) = &mut self.swap else {
+            return;
+        };
+        while old.slots() > 0 {
+            let Ok(events) = new.pop() else { break };
+            // Cannot fail: there is a free slot and this is the only producer.
+            let _ = old.push(std::mem::replace(&mut self.events, events));
+        }
     }
 
     fn jump(&mut self, position: u64) {
@@ -112,6 +170,7 @@ impl<I: Instrument> Node for MidiNode<I> {
     fn process_at(&mut self, position: u64, _input: &Buf, out: &mut Buf, frames: usize) {
         out.l[..frames].fill(0.0);
         out.r[..frames].fill(0.0);
+        self.take_new_events();
         if self.expected != Some(position) {
             self.jump(position);
         }

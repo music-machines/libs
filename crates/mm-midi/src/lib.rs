@@ -22,7 +22,7 @@ mod tempo;
 
 pub use clip::{FrameEvent, MidiClip};
 pub use event::{Event, MidiMessage};
-pub use node::{Instrument, MidiNode};
+pub use node::{EventsHandle, Instrument, MidiNode};
 pub use smf::{Smf, SmfError};
 pub use tempo::TempoMap;
 
