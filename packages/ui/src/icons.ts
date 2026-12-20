@@ -28,6 +28,19 @@ export { WaveformIcon } from "@phosphor-icons/react/dist/csr/Waveform";
 export { WrenchIcon as ToolbarIcon } from "@phosphor-icons/react/dist/csr/Wrench";
 export { ClockCounterClockwiseIcon as CaptureIcon } from "@phosphor-icons/react/dist/csr/ClockCounterClockwise";
 export { LightningIcon as LowLatencyIcon } from "@phosphor-icons/react/dist/csr/Lightning";
+// Editing.
+export { ScissorsIcon as CutIcon } from "@phosphor-icons/react/dist/csr/Scissors";
+export { CopyIcon as CopyIcon } from "@phosphor-icons/react/dist/csr/Copy";
+export { ClipboardIcon as PasteIcon } from "@phosphor-icons/react/dist/csr/Clipboard";
+export { CursorTextIcon as SelectionToolIcon } from "@phosphor-icons/react/dist/csr/CursorText";
+export { BezierCurveIcon as EnvelopeToolIcon } from "@phosphor-icons/react/dist/csr/BezierCurve";
+export { MagnifyingGlassPlusIcon as ZoomInIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlassPlus";
+export { MagnifyingGlassMinusIcon as ZoomOutIcon } from "@phosphor-icons/react/dist/csr/MagnifyingGlassMinus";
+export { UploadSimpleIcon as ImportIcon } from "@phosphor-icons/react/dist/csr/UploadSimple";
+export { TrashIcon as TrashIcon } from "@phosphor-icons/react/dist/csr/Trash";
+export { ArrowLineRightIcon as FollowIcon } from "@phosphor-icons/react/dist/csr/ArrowLineRight";
+export { XIcon as CloseIcon } from "@phosphor-icons/react/dist/csr/X";
+export { TagIcon as LabelIcon } from "@phosphor-icons/react/dist/csr/Tag";
 // Track types.
 export { DiscIcon as DrumsIcon } from "@phosphor-icons/react/dist/csr/Disc";
 export { GitMergeIcon as BusIcon } from "@phosphor-icons/react/dist/csr/GitMerge";

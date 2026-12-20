@@ -20,6 +20,7 @@ import { IconToggle, PlayIcon, setTheme, UiProvider } from "@mm/ui";
   handling, focus and placement. The toggle is a plain button: `aria-pressed` needs no library.
   `UiProvider` goes around the application, for the tooltips.
 - **Studio controls:** `Knob`, `Fader` (`flat`, or `console` which looks like a mixer's) and
-  `Meter` (peak, RMS and hold). Show their values with `DbReadout` or `Readout`, whose boxes never
+  `Meter` (peak, RMS and hold; upright or `horizontal`). Show their values with `DbReadout` or `Readout`, whose boxes never
   change size. Fader and meter share one dB scale (`dbToPosition`), so their marks
-  line up. Knob and fader are sliders to a screen reader and take the arrow keys.
+  line up. `Lcd` is the control bar's readout, with a fixed number of characters to a cell, and the
+  `mm-controlbar`, `mm-controlbar-center` and `mm-group` classes lay the bar out. Knob and fader are sliders to a screen reader and take the arrow keys.
