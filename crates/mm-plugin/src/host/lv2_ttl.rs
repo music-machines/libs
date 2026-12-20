@@ -113,7 +113,11 @@ impl Graph {
         // Blank node labels are only unique within a file.
         let file = self.read.len();
         let blank = |id: &str| format!("_:{file}.{id}");
-        let parser = TurtleParser::new().with_base_iri(file_iri(path))?;
+        // Lenient: published bundles have IRIs a strict parser refuses, such as
+        // two `#` in a preset's name.
+        let parser = TurtleParser::new()
+            .lenient()
+            .with_base_iri(file_iri(path))?;
         for triple in parser.for_slice(&text) {
             let triple = triple.with_context(|| format!("parsing {}", path.display()))?;
             let subject = match triple.subject {

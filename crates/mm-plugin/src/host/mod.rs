@@ -50,6 +50,9 @@ fn is_lv2(path: &Path) -> bool {
 /// Run the host with `args`, not including the program name: `serve`, or
 /// `scan <file.clap or bundle.lv2>`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
+    // This process shows no windows. Some plugins start a Qt application as
+    // they load, which aborts without a display unless told to draw nowhere.
+    std::env::set_var("QT_QPA_PLATFORM", "offscreen");
     let mut args = args.into_iter();
     let mode = args.next();
     let result = match (mode.as_deref().and_then(|m| m.to_str()), args.next()) {

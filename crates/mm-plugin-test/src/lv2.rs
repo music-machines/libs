@@ -346,6 +346,10 @@ unsafe extern "C" fn connect_port(handle: Handle, port: u32, data: *mut c_void) 
 unsafe extern "C" fn activate(handle: Handle) {
     // SAFETY: the host passes our handle.
     let p = unsafe { plugin(handle) };
+    if p.kind == Kind::Gain {
+        // Some plugins read their ports here: they are connected by now.
+        std::hint::black_box(p.control(4));
+    }
     p.ring.fill([0.0; 2]);
     p.notes.clear();
 }
@@ -394,8 +398,9 @@ unsafe extern "C" fn save(
                 std::thread::sleep(std::time::Duration::from_secs(1));
             }
         }
+        // Like a sampler with nothing loaded: an error, and nothing stored.
         if p.kind != Kind::Worker {
-            return 0;
+            return 1;
         }
         let pod = 1;
         let factor = (&p.factor as *const f32).cast();
@@ -415,8 +420,9 @@ unsafe extern "C" fn restore(
     // SAFETY: the host passes our handle and its retrieve function.
     unsafe {
         let p = plugin(handle);
+        // Fails on nothing, as some synths do.
         if p.kind != Kind::Worker {
-            return 0;
+            return 1;
         }
         let (mut size, mut type_, mut flags) = (0, 0, 0);
         let kind = retrieve(from, p.urids.kind, &mut size, &mut type_, &mut flags);

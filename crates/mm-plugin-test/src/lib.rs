@@ -282,6 +282,8 @@ pub fn lv2_bundle(dir: &std::path::Path, name: &str) -> std::io::Result<std::pat
             ports.join(",\n    ")
         );
     }
+    // Published bundles have such IRIs, which are not valid ones.
+    described += "<urn:mm:test:preset#a#1> a rdfs:Resource .\n";
     std::fs::write(bundle.join("manifest.ttl"), manifest)?;
     std::fs::write(bundle.join("plugins.ttl"), described)?;
     Ok(bundle)

@@ -4,6 +4,7 @@
 //! Parameters are the control input ports. A port's id is a hash of its symbol,
 //! which LV2 keeps stable between versions, where port numbers may move.
 
+use std::cell::UnsafeCell;
 use std::collections::VecDeque;
 use std::ffi::{c_char, c_int, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
@@ -222,6 +223,31 @@ unsafe extern "C" fn respond(handle: *mut c_void, size: u32, data: *const c_void
     WORKER_SUCCESS
 }
 
+/// Have `malloc` return zeroed memory on this thread, on glibc.
+fn zeroed_allocations(on: bool) {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        if on {
+            // Small blocks freed earlier are handed out again without being
+            // filled, so they are taken (and never given back) first: up to
+            // seven of each size, about 250 kB.
+            for size in (24..=1032).step_by(16) {
+                for _ in 0..7 {
+                    // SAFETY: a plain allocation.
+                    std::hint::black_box(unsafe { libc::malloc(size) });
+                }
+            }
+        }
+        // SAFETY: only changes how the allocator fills memory: new allocations
+        // get the complement of the value.
+        unsafe {
+            libc::mallopt(libc::M_PERTURB, if on { 0xff } else { 0 });
+        }
+    }
+    #[cfg(not(all(target_os = "linux", target_env = "gnu")))]
+    let _ = on;
+}
+
 /// An instantiated and activated plugin. Never cleaned up: the process exits
 /// instead.
 pub(crate) struct Lv2 {
@@ -231,6 +257,10 @@ pub(crate) struct Lv2 {
     pub(super) layout: Layout,
     /// The value of each control port, by index.
     pub(super) values: Vec<AtomicU32>,
+    /// The buffer each control port is connected to, by index. Some plugins
+    /// read theirs on activating, so they are connected before that. Written by
+    /// the audio thread, or while it is stopped.
+    pub(super) controls: Box<[UnsafeCell<f32>]>,
     pub(super) latency: AtomicU32,
     pub(super) timing_changed: AtomicBool,
     pub(super) worker: &'static Worker,
@@ -626,6 +656,10 @@ impl Lv2 {
         // SAFETY: a descriptor from the mapped library.
         let d = unsafe { &*descriptor };
         let instantiate = d.instantiate.context("the plugin cannot be instantiated")?;
+        // Some builds of plugins never clear what they allocate (SWH filters
+        // whose `activate` compiled to nothing play noise at 1e30), so they are
+        // given zeroed memory.
+        zeroed_allocations(true);
         // SAFETY: the descriptor, a NUL-terminated folder and a null-terminated
         // feature list that lives as long as the process.
         let handle =
@@ -664,6 +698,18 @@ impl Lv2 {
                 AtomicU32::new(value.to_bits())
             })
             .collect();
+        let controls: Box<[UnsafeCell<f32>]> = values
+            .iter()
+            .map(|v| UnsafeCell::new(load_f32(v)))
+            .collect();
+        if let Some(connect) = d.connect_port {
+            for (port, buffer) in ports.iter().zip(controls.iter()) {
+                if port.kind == Kind::Control {
+                    // SAFETY: the buffer lives as long as the instance.
+                    unsafe { connect(handle, port.index, buffer.get().cast()) };
+                }
+            }
+        }
         let info = PluginInfo {
             name,
             audio_inputs: layout.inputs.len() as u32,
@@ -680,6 +726,7 @@ impl Lv2 {
             ports,
             layout,
             values,
+            controls,
             latency: AtomicU32::new(0),
             timing_changed: AtomicBool::new(false),
             worker,
@@ -690,8 +737,23 @@ impl Lv2 {
             sample_rate,
             info,
         };
+        // Some allocate here too.
         instance.activate();
+        zeroed_allocations(false);
         Ok(instance)
+    }
+
+    /// Only for the audio thread, between runs.
+    pub(super) fn control(&self, port: usize) -> f32 {
+        // SAFETY: the plugin writes its buffers during `run`, which this thread
+        // makes and is not in.
+        unsafe { *self.controls[port].get() }
+    }
+
+    /// As [`Self::control`].
+    pub(super) fn set_control(&self, port: usize, value: f32) {
+        // SAFETY: as above.
+        unsafe { *self.controls[port].get() = value };
     }
 
     pub(super) fn activate(&self) {
@@ -758,7 +820,12 @@ impl Lv2 {
             )
         };
         if status != STATE_SUCCESS {
-            bail!("the plugin could not save its state (error {status})");
+            // A sampler with nothing loaded says it failed, having stored
+            // nothing; its settings are all in its ports.
+            if !saved.properties.is_empty() {
+                bail!("the plugin could not save its state (error {status})");
+            }
+            eprintln!("mm-plugin-host: the plugin saved no state (error {status})");
         }
         Ok(saved.properties)
     }
@@ -768,6 +835,10 @@ impl Lv2 {
         let Some(restore) = (unsafe { self.state.as_ref() }).and_then(|s| s.restore) else {
             return Ok(());
         };
+        // Some plugins fail on being given nothing.
+        if properties.is_empty() {
+            return Ok(());
+        }
         let mut saved = Saved {
             total: 0,
             properties,

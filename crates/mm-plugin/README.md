@@ -109,6 +109,9 @@ loads the plugin.
 - Latency comes from the port that reports it, and follows it while running.
 - A sidechain is an input marked `lv2:isSideChain` or in a sidechain port group.
 - Offline, the worker's jobs finish before the next block, so renders repeat.
+- Allowances for plugins as published: Turtle is read leniently, plugins are
+  given zeroed memory (on glibc) as some never clear theirs, and Qt-based ones
+  are told to draw nowhere.
 - Not supported: presets, `patch:` parameters (such as file paths), old event
   ports, default state, and tails (LV2 does not say).
 

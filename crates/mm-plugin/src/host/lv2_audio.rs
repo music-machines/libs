@@ -3,7 +3,6 @@
 //! Control ports take one value per run, so a block is run in pieces that start
 //! at each parameter change: changes land on their frame.
 
-use std::cell::UnsafeCell;
 use std::ffi::c_void;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -36,7 +35,8 @@ impl Event {
 enum Buffer {
     /// Audio or CV, `max_block` samples.
     Samples(Vec<f32>),
-    Control(Box<UnsafeCell<f32>>),
+    /// Connected by the instance.
+    Control,
     /// An atom sequence, in words so that it is aligned.
     Events(Vec<u64>),
     None,
@@ -186,7 +186,7 @@ impl Lv2Processor {
                     let value = if p.input { p.default } else { 0.0 };
                     Buffer::Samples(vec![value; max_block])
                 }
-                Kind::Control => Buffer::Control(Box::new(UnsafeCell::new(p.default))),
+                Kind::Control => Buffer::Control,
                 Kind::Events => Buffer::Events(vec![0; p.capacity / 8]),
                 Kind::Other => Buffer::None,
             })
@@ -212,7 +212,7 @@ impl Lv2Processor {
         let pointer: *mut c_void = match &mut self.buffers[index] {
             // SAFETY: `offset` is below `max_block`.
             Buffer::Samples(s) => unsafe { s.as_mut_ptr().add(offset).cast() },
-            Buffer::Control(value) => value.get().cast(),
+            Buffer::Control => return,
             Buffer::Events(words) => words.as_mut_ptr().cast(),
             Buffer::None => std::ptr::null_mut(),
         };
@@ -271,8 +271,9 @@ impl Lv2Processor {
             let is_midi = self.instance.layout.midi_in == Some(index as u32);
             let is_position = self.instance.layout.position_in == Some(index as u32);
             match &mut self.buffers[index] {
-                Buffer::Control(value) if input => {
-                    *value.get_mut() = load_f32(&self.instance.values[index]);
+                Buffer::Control if input => {
+                    let value = load_f32(&self.instance.values[index]);
+                    self.instance.set_control(index, value);
                 }
                 Buffer::Events(words) if !input => {
                     let room = words.len() as u32 * 8 - 8;
@@ -352,10 +353,10 @@ impl Lv2Processor {
     /// Note what the run left in the control ports.
     fn read_back(&mut self) {
         for (index, port) in self.instance.ports.iter().enumerate() {
-            let Buffer::Control(value) = &mut self.buffers[index] else {
+            if port.kind != Kind::Control {
                 continue;
-            };
-            let value = *value.get_mut();
+            }
+            let value = self.instance.control(index);
             if port.trigger && port.input {
                 store_f32(&self.instance.values[index], port.default);
             } else if !port.input {
@@ -487,9 +488,7 @@ impl Processor for Lv2Processor {
         for event in &self.events {
             if let Event::Param { port, value, .. } = *event {
                 store_f32(&self.instance.values[port], value);
-                if let Buffer::Control(buffer) = &mut self.buffers[port] {
-                    *buffer.get_mut() = value;
-                }
+                self.instance.set_control(port, value);
             }
         }
     }

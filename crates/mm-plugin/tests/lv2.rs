@@ -288,3 +288,16 @@ fn the_transport_reaches_the_plugin() {
     near(r[0], 20.0 + quarters(400, 90.0));
     assert_eq!(processor.dropped_events(), 0);
 }
+
+#[test]
+fn a_plugin_with_nothing_to_save_still_restores_its_ports() {
+    let bundle = Bundle::new("no-state");
+    let config = Config::offline(RATE, BLOCK);
+    let first = bundle.load(LV2_GAIN, &config);
+    set(&first, "Gain", 0.25);
+    let saved = first.save_state().unwrap();
+    let second = bundle.load(LV2_GAIN, &config);
+    second.load_state(&saved).unwrap();
+    assert_eq!(param(&second, "Gain").value, 0.25);
+    assert!(all(&block(&second.processor(), 1.0), 0.25));
+}
