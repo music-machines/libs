@@ -1,6 +1,6 @@
 //! Moving hits in time, checked on generated audio.
 
-use mm_stretch::{onsets, stretch, warp, Cancelled};
+use mm_stretch::{onsets, stretch, warp, warp_along, Cancelled};
 
 const RATE: u32 = 48_000;
 
@@ -135,4 +135,39 @@ fn it_can_be_cancelled() {
     let audio = vec![0.1; 48_000];
     let stopped = warp(&[&audio], &[(10_000, 20_000)], 48_000, RATE, &mut |_| false);
     assert_eq!(stopped, Err(Cancelled));
+}
+
+#[test]
+fn bends_move_hits_between_them_without_holding_the_audio() {
+    let audio = hits(&[24_000, 72_000], 96_000);
+    // The first half twice as long, the second as it was.
+    let out = warp_along(
+        &[&audio],
+        &[],
+        &[(48_000, 96_000)],
+        144_000,
+        RATE,
+        &mut |_| true,
+    )
+    .unwrap()
+    .remove(0);
+    let got = found(&out);
+    assert_eq!(got.len(), 2, "{got:?}");
+    assert!(got[0].abs_diff(48_000) < 1_500, "{got:?}");
+    assert!(got[1].abs_diff(120_000) < 1_500, "{got:?}");
+
+    // Many close together, all on one line, are the plain stretch.
+    let bends: Vec<(usize, usize)> = (1..96).map(|i| (i * 1_000, i * 1_250)).collect();
+    let bent = warp_along(&[&audio], &[], &bends, 120_000, RATE, &mut |_| true)
+        .unwrap()
+        .remove(0);
+    let plain = stretch(&[&audio], 120_000, RATE, &mut |_| true)
+        .unwrap()
+        .remove(0);
+    let apart = bent
+        .iter()
+        .zip(&plain)
+        .map(|(a, b)| (a - b).abs())
+        .fold(0.0f32, f32::max);
+    assert!(apart < 1e-3, "{apart}");
 }

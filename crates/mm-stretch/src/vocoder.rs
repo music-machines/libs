@@ -154,11 +154,26 @@ pub fn warp(
     sample_rate: u32,
     progress: &mut Progress,
 ) -> Result<Vec<Vec<f32>>, Cancelled> {
+    warp_along(channels, anchors, &[], len, sample_rate, progress)
+}
+
+/// [`warp`] with `bends` as well: moments that play at set times too, but are
+/// no hits, so the audio around them is stretched like the rest. They are for
+/// following a tempo that changes. A bend that does not rise with the anchors
+/// is left out.
+pub fn warp_along(
+    channels: &[&[f32]],
+    anchors: &[(usize, usize)],
+    bends: &[(usize, usize)],
+    len: usize,
+    sample_rate: u32,
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
     let frames = channels.first().map_or(0, |c| c.len());
     if frames == 0 || len == 0 {
         return Ok(channels.iter().map(|_| vec![0.0; len]).collect());
     }
-    let map = Map::new(frames, len, anchors, window_size(sample_rate));
+    let map = Map::new(frames, len, anchors, bends, window_size(sample_rate));
     if map.is_identity() {
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
@@ -194,21 +209,48 @@ struct Map {
 }
 
 impl Map {
-    fn new(frames: usize, len: usize, anchors: &[(usize, usize)], size: usize) -> Self {
+    fn new(
+        frames: usize,
+        len: usize,
+        anchors: &[(usize, usize)],
+        bends: &[(usize, usize)],
+        size: usize,
+    ) -> Self {
+        // In input order, an anchor before a bend at the same place.
+        let rising = |list: &[(usize, usize)], is_hit: bool| {
+            let mut last = (0, 0);
+            let mut kept = Vec::with_capacity(list.len());
+            for &(i, o) in list {
+                if i > last.0 && o > last.1 && i < frames && o < len {
+                    kept.push((i, o, is_hit));
+                    last = (i, o);
+                }
+            }
+            kept
+        };
+        let mut all = rising(anchors, true);
+        all.extend(rising(bends, false));
+        all.sort_by_key(|a| (a.0, !a.2));
         let mut held: Vec<(f64, f64)> = vec![(0.0, 0.0)];
-        for &(input, output) in anchors {
+        let mut hit = vec![false];
+        for (input, output, is_hit) in all {
             let last = *held.last().unwrap_or(&(0.0, 0.0));
             let (o, i) = (output as f64, input as f64);
             if o > last.0 && i > last.1 && output < len && input < frames {
                 held.push((o, i));
+                hit.push(is_hit);
             }
         }
         held.push((len as f64, frames as f64));
         let (half, hop) = ((size / 2) as f64, (size / OVERLAP) as f64);
         let mut knots = vec![held[0]];
         let mut copied = Vec::new();
-        for w in held.windows(3) {
+        for (n, w) in held.windows(3).enumerate() {
             let (before, (o, i), after) = (w[0], w[1], w[2]);
+            if !hit[n + 1] {
+                knots.push((o, i));
+                continue;
+            }
             // Never more than a third of the way to a neighbour, on either side.
             let room = |a: (f64, f64), b: (f64, f64)| ((b.0 - a.0).min(b.1 - a.1) / 3.0).floor();
             let pre = half.min(room(before, (o, i)));
