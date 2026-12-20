@@ -15,7 +15,7 @@ mod voices;
 
 pub use drums::{DrumMachine, Pad};
 pub use env::{AdsrParams, EnvCoefs, Envelope};
-pub use sampler::{Sampler, SamplerParams, Zone};
+pub use sampler::{Sampler, SamplerParams, Tail, Zone};
 pub use soundfont::{
     Preset, SoundFont, SoundFontError, SoundFontParams, SoundFontSynth, DRUM_BANK, DRUM_CHANNEL,
 };

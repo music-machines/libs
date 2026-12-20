@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use mm_core::AudioClip;
+use mm_core::{AudioClip, SampleSource, VoiceFeed, VoiceRead};
 use mm_midi::{Instrument, MidiMessage};
 
 use crate::env::{AdsrParams, EnvCoefs, Envelope};
@@ -9,10 +9,25 @@ use crate::voices::{choose_voice, pan_gains, ChannelState, HasMeta, VoiceMeta, V
 /// Frames between pitch updates.
 const CONTROL_PERIOD: usize = 32;
 
+/// Frames of a streamed sample read at a time past its head.
+const BLOCK: usize = 256;
+
+/// The rest of a sample whose start alone is in [`Zone::sample`].
+#[derive(Clone)]
+pub struct Tail {
+    /// All of the sample, the head included.
+    pub source: Arc<dyn SampleSource>,
+    /// What the sampler's [`VoiceFeed`] calls this audio.
+    pub stream: usize,
+}
+
 /// A sample mapped to a range of keys and velocities.
 #[derive(Clone)]
 pub struct Zone {
+    /// The sample, or its first frames if there is a [`Zone::tail`].
     pub sample: Arc<AudioClip>,
+    /// Where the rest of a long sample is read from.
+    pub tail: Option<Tail>,
     /// The key at which the sample plays at its original pitch.
     pub root_key: u8,
     pub key_lo: u8,
@@ -30,6 +45,9 @@ pub struct Zone {
     pub loop_range: Option<(usize, usize)>,
     /// Play to the end whatever happens to the key (drums).
     pub one_shot: bool,
+    /// Zones that match the same note and have a number here take turns, in
+    /// the order of their numbers. 0 is no round robin.
+    pub round_robin: u8,
 }
 
 impl Zone {
@@ -37,6 +55,7 @@ impl Zone {
     pub fn new(sample: Arc<AudioClip>, root_key: u8) -> Self {
         Self {
             sample,
+            tail: None,
             root_key,
             key_lo: 0,
             key_hi: 127,
@@ -47,6 +66,25 @@ impl Zone {
             pan: 0.0,
             loop_range: None,
             one_shot: false,
+            round_robin: 0,
+        }
+    }
+
+    /// Keep only `head` in memory and read the rest from `source`, which holds
+    /// the whole sample at the head's rate. A source that reads a
+    /// `StreamCache` is kept filled by whoever watches the sampler's
+    /// [`VoiceFeed`], where this audio is called `stream`.
+    pub fn streamed(mut self, source: Arc<dyn SampleSource>, stream: usize) -> Self {
+        self.tail = Some(Tail { source, stream });
+        self
+    }
+
+    /// Frames in the whole sample.
+    fn frames(&self) -> usize {
+        let head = self.sample.l.len().min(self.sample.r.len());
+        match &self.tail {
+            Some(t) => t.source.frames() as usize,
+            None => head,
         }
     }
 
@@ -87,6 +125,33 @@ impl Default for SamplerParams {
     }
 }
 
+/// The part of a streamed sample that was read last.
+struct Block {
+    start: usize,
+    len: usize,
+    l: [f32; BLOCK],
+    r: [f32; BLOCK],
+}
+
+impl Block {
+    /// The frame at `i`, which is inside the sample.
+    fn at(&mut self, z: &Zone, i: usize) -> (f32, f32) {
+        let s = &*z.sample;
+        if let (Some(&l), Some(&r)) = (s.l.get(i), s.r.get(i)) {
+            return (l, r);
+        }
+        let Some(tail) = &z.tail else {
+            return (0.0, 0.0);
+        };
+        if i < self.start || i >= self.start + self.len {
+            self.start = i;
+            self.len = BLOCK;
+            tail.source.read(i as u64, &mut self.l, &mut self.r);
+        }
+        (self.l[i - self.start], self.r[i - self.start])
+    }
+}
+
 struct Voice {
     meta: VoiceMeta,
     zone: usize,
@@ -108,7 +173,8 @@ impl HasMeta for Voice {
 /// Plays audio zones, pitched by key with linear interpolation.
 ///
 /// The first zone whose key and velocity ranges match starts the note, so put
-/// more specific zones first. Zones are fixed when the sampler is built (swap
+/// more specific zones first. If that zone takes part in round robin, the note
+/// goes to each matching round-robin zone in turn, counted per key. Zones are fixed when the sampler is built (swap
 /// in a new one through the graph to change them), and playing never allocates.
 /// Supports pitch bend, CC 7, CC 10, CC 64 sustain, CC 120 and CC 123, and
 /// the same voice stealing as [`crate::Synth`].
@@ -123,6 +189,10 @@ pub struct Sampler {
     lfo: f32,
     until_control: usize,
     counter: u64,
+    /// Round-robin notes started on each key.
+    turns: [u32; 128],
+    block: Box<Block>,
+    feed: Option<Arc<VoiceFeed>>,
 }
 
 impl Sampler {
@@ -150,6 +220,65 @@ impl Sampler {
             lfo: 0.0,
             until_control: 0,
             counter: 0,
+            turns: [0; 128],
+            block: Box::new(Block {
+                start: 0,
+                len: 0,
+                l: [0.0; BLOCK],
+                r: [0.0; BLOCK],
+            }),
+            feed: None,
+        }
+    }
+
+    /// Report where the voices of streamed zones are reading.
+    pub fn with_feed(mut self, feed: Arc<VoiceFeed>) -> Self {
+        self.feed = Some(feed);
+        self
+    }
+
+    /// The zone to play a note with, taking turns if it is one of a round robin.
+    fn pick(&mut self, key: u8, velocity: u8) -> Option<usize> {
+        let first = self.zones.iter().position(|z| z.matches(key, velocity))?;
+        if self.zones[first].round_robin == 0 {
+            return Some(first);
+        }
+        let turns = || {
+            self.zones
+                .iter()
+                .enumerate()
+                .filter(|(_, z)| z.round_robin > 0 && z.matches(key, velocity))
+                .map(|(i, z)| (z.round_robin, i))
+        };
+        let turn = &mut self.turns[usize::from(key.min(127))];
+        let rank = *turn as usize % turns().count();
+        *turn = turn.wrapping_add(1);
+        // The zone with `rank` others before it.
+        turns()
+            .find(|a| turns().filter(|b| b < a).count() == rank)
+            .map(|(_, i)| i)
+    }
+
+    /// Tell the disk reader where voice `i` is.
+    fn report(feed: &Option<Arc<VoiceFeed>>, zones: &[Zone], i: usize, v: &Voice) {
+        let Some(feed) = feed else {
+            return;
+        };
+        let z = &zones[v.zone];
+        match &z.tail {
+            Some(tail) if v.meta.active => feed.set(
+                i,
+                VoiceRead {
+                    stream: tail.stream,
+                    at: v.pos as u64,
+                    step: v.step as f32,
+                    loop_range: z
+                        .loop_range
+                        .filter(|_| !z.one_shot)
+                        .map(|(a, b)| (a as u64, b as u64)),
+                },
+            ),
+            _ => feed.clear(i),
         }
     }
 
@@ -167,7 +296,7 @@ impl Sampler {
     }
 
     fn note_on(&mut self, channel: u8, key: u8, velocity: u8) {
-        let Some(zi) = self.zones.iter().position(|z| z.matches(key, velocity)) else {
+        let Some(zi) = self.pick(key, velocity) else {
             return;
         };
         let i = choose_voice(&self.voices, channel, key);
@@ -194,6 +323,7 @@ impl Sampler {
         v.env.note_on();
         v.velocity = velocity as f32 / 127.0;
         Self::update_voice(&self.channels, self.lfo, &self.p, z, v);
+        Self::report(&self.feed, &self.zones, i, v);
     }
 
     fn release(v: &mut Voice) {
@@ -243,9 +373,10 @@ impl Instrument for Sampler {
                 value,
             } => match controller {
                 120 => {
-                    for v in &mut self.voices {
+                    for (i, v) in self.voices.iter_mut().enumerate() {
                         v.env.kill();
                         v.meta.active = false;
+                        Self::report(&self.feed, &self.zones, i, v);
                     }
                 }
                 123 => self.all_notes_off(),
@@ -277,10 +408,15 @@ impl Instrument for Sampler {
                 self.until_control = CONTROL_PERIOD;
             }
             let n = (frames - done).min(self.until_control);
-            for v in self.voices.iter_mut().filter(|v| v.meta.active) {
+            let block = &mut *self.block;
+            for (index, v) in self.voices.iter_mut().enumerate() {
+                if !v.meta.active {
+                    continue;
+                }
                 let z = &self.zones[v.zone];
-                let s = &*z.sample;
-                let len = s.l.len().min(s.r.len());
+                let len = z.frames();
+                // The block holds another voice's audio.
+                block.len = 0;
                 // A one-shot plays through once, so its loop points are ignored.
                 let looped = z
                     .loop_range
@@ -308,13 +444,16 @@ impl Instrument for Sampler {
                         break;
                     }
                     let f = (v.pos - p as f64) as f32;
-                    let sl = s.l[p] + (s.l[q] - s.l[p]) * f;
-                    let sr = s.r[p] + (s.r[q] - s.r[p]) * f;
+                    let (pl, pr) = block.at(z, p);
+                    let (ql, qr) = block.at(z, q);
+                    let sl = pl + (ql - pl) * f;
+                    let sr = pr + (qr - pr) * f;
                     l[i] += sl * v.gain_l * a;
                     r[i] += sr * v.gain_r * a;
                     v.pos += v.step;
                 }
                 v.meta.level = v.env.level();
+                Self::report(&self.feed, &self.zones, index, v);
             }
             self.until_control -= n;
             done += n;
