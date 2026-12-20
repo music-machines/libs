@@ -26,10 +26,11 @@ describe("base controls", () => {
 });
 
 describe("the control bar's readouts", () => {
-  it("an LCD cell's box is as wide as it says, and a plain value is a named readout", () => {
+  it("an LCD cell's box is as wide as it says, and its value is not a live region", () => {
     const html = renderToStaticMarkup(<Lcd label="Position" cells={[{ caption: "Time", chars: 10, value: "0:00.000", big: true }, { caption: "Rate", chars: 5, value: <button>48</button> }]} />);
     expect(html).toContain('aria-label="Position"');
-    expect(html).toContain('<output aria-label="Time">0:00.000</output>');
+    expect(html).toContain("0:00.000");
+    expect(html).not.toMatch(/<output|aria-live|role="status"/);
     expect(html).toContain("width:10ch");
     expect(html).toContain("<button>48</button>");
   });
