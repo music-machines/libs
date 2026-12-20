@@ -21,6 +21,9 @@ pub struct AudioSettings {
     pub buffer_frames: Option<u32>,
     /// A MIDI input port, by name, for applications that play notes.
     pub midi_input: Option<String>,
+    /// Ports open beside `midi_input`, for applications that open several.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub more_midi_inputs: Vec<String>,
 }
 
 /// What is running now, which can differ from what was asked for.
@@ -57,6 +60,24 @@ pub fn settings_path(app: &str) -> Option<PathBuf> {
 }
 
 impl AudioSettings {
+    /// Every chosen MIDI input port, each once.
+    pub fn midi_ports(&self) -> Vec<String> {
+        let mut ports: Vec<String> = Vec::new();
+        for name in self.midi_input.iter().chain(&self.more_midi_inputs) {
+            if !ports.contains(name) {
+                ports.push(name.clone());
+            }
+        }
+        ports
+    }
+
+    /// Choose these MIDI input ports.
+    pub fn set_midi_ports(&mut self, ports: impl IntoIterator<Item = String>) {
+        let mut ports = ports.into_iter();
+        self.midi_input = ports.next();
+        self.more_midi_inputs = ports.collect();
+    }
+
     /// The settings in `path`, or the defaults if there is no file yet.
     pub fn load(path: &Path) -> Result<Self> {
         let text = match std::fs::read_to_string(path) {
