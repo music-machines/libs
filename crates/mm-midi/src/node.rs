@@ -10,6 +10,14 @@ pub trait Instrument: Send {
     /// Handle one message, immediately.
     fn event(&mut self, msg: MidiMessage);
 
+    /// Handle one message of the scheduled list, due at timeline `frame`, as
+    /// against one played live. The same as [`event`](Self::event) unless an
+    /// instrument needs to tell the two apart, say to silence what is
+    /// scheduled while it plays something else.
+    fn scheduled(&mut self, _frame: u64, msg: MidiMessage) {
+        self.event(msg);
+    }
+
     /// Add `l.len()` frames of output to `l` and `r` (they are already cleared
     /// or hold other sources, so add, never overwrite).
     fn render(&mut self, l: &mut [f32], r: &mut [f32]);
@@ -32,6 +40,9 @@ pub trait Instrument: Send {
 impl Instrument for Box<dyn Instrument> {
     fn event(&mut self, msg: MidiMessage) {
         (**self).event(msg)
+    }
+    fn scheduled(&mut self, frame: u64, msg: MidiMessage) {
+        (**self).scheduled(frame, msg)
     }
     fn render(&mut self, l: &mut [f32], r: &mut [f32]) {
         (**self).render(l, r)
@@ -152,7 +163,7 @@ impl<I: Instrument> MidiNode<I> {
                     | MidiMessage::PitchBend { .. }
                     | MidiMessage::ProgramChange { .. }
             ) {
-                self.instrument.event(e.msg);
+                self.instrument.scheduled(position, e.msg);
             }
         }
     }
@@ -190,7 +201,7 @@ impl<I: Instrument> Node for MidiNode<I> {
                     .render(&mut out.l[done..at], &mut out.r[done..at]);
                 done = at;
             }
-            self.instrument.event(e.msg);
+            self.instrument.scheduled(e.frame, e.msg);
             i += 1;
         }
         if done < frames {
@@ -198,5 +209,53 @@ impl<I: Instrument> Node for MidiNode<I> {
             self.instrument
                 .render(&mut out.l[done..frames], &mut out.r[done..frames]);
         }
+    }
+}
+
+#[cfg(test)]
+mod scheduled_tests {
+    use std::sync::{Arc, Mutex};
+
+    use super::*;
+
+    /// Each message, with its frame if it was scheduled.
+    type Heard = Vec<(Option<u64>, MidiMessage)>;
+
+    #[derive(Clone, Default)]
+    struct Log(Arc<Mutex<Heard>>);
+    impl Instrument for Log {
+        fn event(&mut self, msg: MidiMessage) {
+            self.0.lock().unwrap().push((None, msg));
+        }
+        fn scheduled(&mut self, frame: u64, msg: MidiMessage) {
+            self.0.lock().unwrap().push((Some(frame), msg));
+        }
+        fn render(&mut self, _: &mut [f32], _: &mut [f32]) {}
+        fn all_notes_off(&mut self) {}
+    }
+
+    #[test]
+    fn scheduled_messages_are_told_from_live_ones_and_carry_their_frame() {
+        let cc = |value| MidiMessage::ControlChange {
+            channel: 0,
+            controller: 1,
+            value,
+        };
+        let log = Log::default();
+        let events = [(10, 1), (70, 2)]
+            .map(|(frame, v)| FrameEvent { frame, msg: cc(v) })
+            .to_vec();
+        let mut node = MidiNode::new(log.clone(), events);
+        let mut live = node.take_live_sender().unwrap();
+        let mut graph = mm_graph::GraphBuilder::new();
+        let id = graph.add(node);
+        let mut graph = graph.compile(id, 64).unwrap();
+        live.push(cc(3)).unwrap();
+        // Starting after the first event, it is chased at the start.
+        graph.process_at(20, 64).unwrap();
+        assert_eq!(
+            *log.0.lock().unwrap(),
+            [(Some(20), cc(1)), (None, cc(3)), (Some(70), cc(2))]
+        );
     }
 }

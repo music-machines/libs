@@ -3,9 +3,9 @@ use std::time::Instant;
 
 use anyhow::Result;
 
-use crate::{find_port, Connection, Handler, InputPort, MidiInputs, MidiMessage, Received};
+use crate::{find_port, Connection, InputPort, MidiInputs, RawHandler};
 
-type Shared = Mutex<Handler>;
+type Shared = Mutex<RawHandler>;
 
 /// MIDI inputs that exist only in memory. Clones share the ports, so keep one
 /// to [`send`](MockInputs::send) with after handing another to the code under
@@ -49,9 +49,6 @@ impl MockInputs {
         let Ok(port) = find_port(&self.ports, port) else {
             return;
         };
-        let Some(msg) = MidiMessage::from_bytes(bytes) else {
-            return;
-        };
         let handlers: Vec<_> = {
             let mut open = lock(&self.open);
             open.retain(|(_, h)| h.strong_count() > 0);
@@ -61,7 +58,7 @@ impl MockInputs {
                 .collect()
         };
         for h in handlers {
-            (lock(&h))(Received { at, msg });
+            (lock(&h))(at, bytes);
         }
     }
 }
@@ -71,7 +68,7 @@ impl MidiInputs for MockInputs {
         Ok(self.ports.clone())
     }
 
-    fn connect(&self, query: &str, handler: Handler) -> Result<Connection> {
+    fn connect_raw(&self, query: &str, handler: RawHandler) -> Result<Connection> {
         let port = find_port(&self.ports, query)?.clone();
         let handler: Arc<Shared> = Arc::new(Mutex::new(handler));
         lock(&self.open).push((port.id.clone(), Arc::downgrade(&handler)));

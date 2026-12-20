@@ -8,6 +8,7 @@
 //! - [`TempoMap`]: tick <-> frame conversion across tempo changes, exact integer
 //!   arithmetic so long pieces do not drift.
 //! - [`Smf`]: parse and write `.mid` files.
+//! - [`sync`]: MIDI clock and timecode.
 //! - [`MidiNode`]: a graph node that owns an [`Instrument`] and delivers each
 //!   event at its exact frame inside a block. No allocation on the audio thread.
 //!
@@ -18,6 +19,7 @@ mod event;
 mod node;
 pub mod offline;
 mod smf;
+pub mod sync;
 mod tempo;
 
 pub use clip::{FrameEvent, MidiClip};

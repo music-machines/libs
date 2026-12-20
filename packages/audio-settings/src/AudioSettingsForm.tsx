@@ -3,7 +3,9 @@ import {
   asNumber,
   bufferOptions,
   chooseDevice,
+  chooseMidiPort,
   deviceOptions,
+  midiPorts,
   rateOptions,
   type AudioSettings,
   type AudioState,
@@ -31,6 +33,26 @@ function Choice(props: {
   );
 }
 
+/** A box for each port, and for each chosen one that is away. */
+function MidiChoices({ settings, names, onChange }: { settings: AudioSettings; names: string[]; onChange: (s: AudioSettings) => void }) {
+  const chosen = midiPorts(settings);
+  const away = chosen.filter((n) => !names.includes(n));
+  return (
+    <>
+      <span>MIDI inputs</span>
+      <div className="mm-audio-settings-ports" role="group" aria-label="MIDI inputs">
+        {[...names, ...away].map((name) => (
+          <label key={name}>
+            <input type="checkbox" checked={chosen.includes(name)} onChange={(e) => onChange(chooseMidiPort(settings, name, e.target.checked))} />
+            {away.includes(name) ? `${name} (not connected)` : name}
+          </label>
+        ))}
+        {names.length + away.length === 0 && <span>None connected</span>}
+      </div>
+    </>
+  );
+}
+
 export interface Props {
   state: AudioState;
   /** The MIDI inputs to choose from; leave out in an application without MIDI. */
@@ -49,8 +71,6 @@ export function AudioSettingsForm({ state, midiInputs, onChange }: Props) {
   const input = deviceOptions(devices.inputs, settings, settings.input);
   const rate = rateOptions(state);
   const buffer = bufferOptions(state);
-  const midi = settings.midi_input ?? "";
-  const midiNames = (midiInputs ?? []).map((p) => p.name);
   return (
     <div className="mm-audio-settings">
       <div className="mm-audio-settings-choices">
@@ -58,18 +78,7 @@ export function AudioSettingsForm({ state, midiInputs, onChange }: Props) {
         <Choice label="Input device" {...input} onChange={(v) => onChange(chooseDevice(settings, "input", v))} />
         <Choice label="Sample rate" {...rate} onChange={(v) => onChange({ ...settings, sample_rate: asNumber(v) })} />
         <Choice label="Buffer size" {...buffer} onChange={(v) => onChange({ ...settings, buffer_frames: asNumber(v) })} />
-        {midiInputs && (
-          <Choice
-            label="MIDI input"
-            value={midi}
-            options={[
-              { value: "", label: "None" },
-              ...midiNames.map((n) => ({ value: n, label: n })),
-              ...(midi && !midiNames.includes(midi) ? [{ value: midi, label: `${midi} (not connected)` }] : []),
-            ]}
-            onChange={(v) => onChange({ ...settings, midi_input: v || null })}
-          />
-        )}
+        {midiInputs && <MidiChoices settings={settings} names={midiInputs.map((p) => p.name)} onChange={onChange} />}
       </div>
       <h3>In use</h3>
       <dl className="mm-audio-settings-actual">
@@ -83,7 +92,7 @@ export function AudioSettingsForm({ state, midiInputs, onChange }: Props) {
         <dd>{actual.buffer_frames ? `${actual.buffer_frames} frames` : "not known until audio has run"}</dd>
         {midiInputs && (
           <>
-            <dt>MIDI input</dt>
+            <dt>MIDI inputs</dt>
             <dd>{actual.midi_input ?? "none"}</dd>
           </>
         )}
