@@ -1,10 +1,10 @@
-//! A thin wrapper over the CLAP C interface.
+//! CLAP: a thin wrapper over the C interface.
 
-use std::cell::Cell;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 
 use anyhow::{anyhow, bail, Context, Result};
 use clap_sys::entry::clap_plugin_entry;
@@ -34,24 +34,15 @@ use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
 use crate::types::{ParamInfo, PluginDescriptor, PluginInfo};
 
+use super::backend::{Instance, Processor};
+use super::clap_audio::ClapProcessor;
+use super::{IS_AUDIO, IS_MAIN};
+
 /// Multi-output samplers and mixers have dozens of ports.
 const MAX_PORTS: u32 = 128;
 const MAX_CHANNELS: u32 = 32;
 const MAX_PARAMS: u32 = 10_000;
 const MAX_STATE: usize = 128 << 20;
-
-thread_local! {
-    static IS_MAIN: Cell<bool> = const { Cell::new(false) };
-    static IS_AUDIO: Cell<bool> = const { Cell::new(false) };
-}
-
-pub(crate) fn mark_main_thread() {
-    IS_MAIN.set(true);
-}
-
-pub(crate) fn mark_audio_thread() {
-    IS_AUDIO.set(true);
-}
 
 /// Set by the plugin through `request_callback`.
 static CALLBACK_REQUESTED: AtomicBool = AtomicBool::new(false);
@@ -169,7 +160,7 @@ pub(crate) struct Dialects {
 
 /// An activated plugin. The main thread uses the methods here; the audio thread
 /// uses the raw pointer for `process` and `flush`, as CLAP allows.
-pub(crate) struct Instance {
+pub(crate) struct Clap {
     plugin: *const clap_plugin,
     params: *const clap_plugin_params,
     state: *const clap_plugin_state,
@@ -180,16 +171,16 @@ pub(crate) struct Instance {
     pub inputs: Vec<u32>,
     pub outputs: Vec<u32>,
     pub notes: Dialects,
-    pub info: PluginInfo,
+    info: PluginInfo,
     _host: Box<clap_host>,
 }
 
 // SAFETY: CLAP defines which thread may call what, and this host follows it.
-unsafe impl Send for Instance {}
+unsafe impl Send for Clap {}
 // SAFETY: as above.
-unsafe impl Sync for Instance {}
+unsafe impl Sync for Clap {}
 
-impl Instance {
+impl Clap {
     pub fn load(path: &Path, id: &str, sample_rate: f64, max_block: u32) -> Result<Self> {
         let library = Library::open(path)?;
         let name = library
@@ -264,8 +255,8 @@ impl Instance {
             _host: host,
         };
         instance.activate()?;
-        instance.info.latency = instance.latency();
-        instance.info.tail = instance.tail();
+        instance.info.latency = Instance::latency(&instance);
+        instance.info.tail = Instance::tail(&instance);
         Ok(instance)
     }
 
@@ -280,19 +271,21 @@ impl Instance {
         Ok(())
     }
 
-    /// Deactivate and activate again. The caller has stopped processing.
-    pub fn reactivate(&self) -> Result<()> {
-        // SAFETY: active and not processing, on the main thread.
-        unsafe {
-            if let Some(deactivate) = (*self.plugin).deactivate {
-                deactivate(self.plugin);
-            }
-        }
-        self.activate()
+    pub fn raw(&self) -> *const clap_plugin {
+        self.plugin
     }
 
-    /// Frames of tail; `u32::MAX` for one that never ends.
-    pub fn tail(&self) -> u32 {
+    pub fn params_ext(&self) -> *const clap_plugin_params {
+        self.params
+    }
+}
+
+impl Instance for Clap {
+    fn info(&self) -> PluginInfo {
+        self.info.clone()
+    }
+
+    fn tail(&self) -> u32 {
         // SAFETY: null or the plugin's extension.
         match unsafe { self.tail.as_ref() }.and_then(|t| t.get) {
             // SAFETY: the plugin is active.
@@ -304,25 +297,29 @@ impl Instance {
         }
     }
 
-    /// Whether the plugin has asked for a restart since the last call.
-    pub fn take_restart_request(&self) -> bool {
+    fn reactivate(&self) -> Result<()> {
+        // SAFETY: active and not processing, on the main thread.
+        unsafe {
+            if let Some(deactivate) = (*self.plugin).deactivate {
+                deactivate(self.plugin);
+            }
+        }
+        self.activate()
+    }
+
+    fn take_restart_request(&self) -> bool {
         RESTART_REQUESTED.swap(false, Ordering::AcqRel)
     }
 
-    /// Whether the plugin has said its latency or tail changed.
-    pub fn take_timing_change(&self) -> bool {
+    fn take_timing_change(&self) -> bool {
         TIMING_CHANGED.swap(false, Ordering::AcqRel)
     }
 
-    pub fn raw(&self) -> *const clap_plugin {
-        self.plugin
+    fn processor(self: Arc<Self>, max_block: usize, _: f64) -> Box<dyn Processor> {
+        Box::new(ClapProcessor::new(self, max_block))
     }
 
-    pub fn params_ext(&self) -> *const clap_plugin_params {
-        self.params
-    }
-
-    pub fn latency(&self) -> u32 {
+    fn latency(&self) -> u32 {
         // SAFETY: null or the plugin's extension, called on the main thread.
         match unsafe { self.latency.as_ref() }.and_then(|l| l.get) {
             // SAFETY: the plugin is active.
@@ -331,7 +328,7 @@ impl Instance {
         }
     }
 
-    pub fn run_main_thread_callback(&self) {
+    fn run_main_thread_callback(&self) {
         if CALLBACK_REQUESTED.swap(false, Ordering::AcqRel) {
             // SAFETY: the plugin asked for this, and this is the main thread.
             unsafe {
@@ -342,7 +339,7 @@ impl Instance {
         }
     }
 
-    pub fn params(&self) -> Vec<ParamInfo> {
+    fn params(&self) -> Vec<ParamInfo> {
         // SAFETY: null or the plugin's extension.
         let Some(ext) = (unsafe { self.params.as_ref() }) else {
             return Vec::new();
@@ -400,7 +397,7 @@ impl Instance {
         out
     }
 
-    pub fn save_state(&self) -> Result<Vec<u8>> {
+    fn save_state(&self) -> Result<Vec<u8>> {
         // SAFETY: null or the plugin's extension.
         let Some(save) = (unsafe { self.state.as_ref() }).and_then(|s| s.save) else {
             return Ok(Vec::new());
@@ -417,7 +414,7 @@ impl Instance {
         Ok(out)
     }
 
-    pub fn load_state(&self, data: &[u8]) -> Result<()> {
+    fn load_state(&self, data: &[u8]) -> Result<()> {
         // SAFETY: null or the plugin's extension.
         let Some(load) = (unsafe { self.state.as_ref() }).and_then(|s| s.load) else {
             if data.is_empty() {

@@ -1,5 +1,5 @@
-//! Finding `.clap` files and reading what is in them, one process per file so
-//! that a bad plugin cannot take the caller down.
+//! Finding `.clap` files and `.lv2` bundles and reading what is in them, one
+//! process each so that a bad plugin cannot take the caller down.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -11,21 +11,32 @@ use anyhow::{bail, Context, Result};
 use crate::client::HostCommand;
 use crate::types::{PluginDescriptor, ScanReport, ScannedPlugin};
 
-/// `$CLAP_PATH`, then the standard per-user and system folders.
+/// `$CLAP_PATH`, then the standard CLAP and LV2 folders. `$LV2_PATH`, when
+/// set, stands in for the standard LV2 ones, as LV2 has it.
 pub fn default_search_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    if let Some(list) = std::env::var_os("CLAP_PATH") {
-        paths.extend(std::env::split_paths(&list).filter(|p| !p.as_os_str().is_empty()));
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        paths.push(Path::new(&home).join(".clap"));
-    }
+    let listed = |name: &str| {
+        std::env::var_os(name).map(|list| {
+            std::env::split_paths(&list)
+                .filter(|p| !p.as_os_str().is_empty())
+                .collect::<Vec<_>>()
+        })
+    };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let mut paths = listed("CLAP_PATH").unwrap_or_default();
+    paths.extend(home.as_ref().map(|h| h.join(".clap")));
     paths.extend(["/usr/lib/clap", "/usr/lib64/clap", "/usr/local/lib/clap"].map(PathBuf::from));
+    paths.extend(listed("LV2_PATH").unwrap_or_else(|| {
+        let system = ["/usr/lib/lv2", "/usr/lib64/lv2", "/usr/local/lib/lv2"];
+        home.iter()
+            .map(|h| h.join(".lv2"))
+            .chain(system.map(PathBuf::from))
+            .collect()
+    }));
     paths
 }
 
-/// Every `.clap` file under `dirs`, sorted, without duplicates. Missing folders
-/// are skipped.
+/// Every `.clap` file and `.lv2` bundle under `dirs`, sorted, without
+/// duplicates. Missing folders are skipped.
 pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
         let Ok(entries) = std::fs::read_dir(dir) else {
@@ -33,11 +44,14 @@ pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
         };
         for entry in entries.flatten() {
             let path = entry.path();
+            let extension = |e: &str| path.extension().is_some_and(|x| x == e);
             if path.is_dir() {
-                if depth > 0 {
+                if extension("lv2") && path.join("manifest.ttl").is_file() {
+                    out.push(path);
+                } else if depth > 0 {
                     walk(&path, depth - 1, out);
                 }
-            } else if path.extension().is_some_and(|e| e == "clap") {
+            } else if extension("clap") {
                 out.push(path);
             }
         }

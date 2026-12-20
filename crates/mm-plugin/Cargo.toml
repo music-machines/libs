@@ -9,7 +9,7 @@ description = "Out-of-process CLAP plugin hosting with crash and hang isolation"
 [features]
 # Code that loads plugins, for the host process: `mm_plugin::host` and the
 # `mm-plugin-host` binary. The engine side needs no feature.
-host = ["dep:clap-sys", "dep:libloading"]
+host = ["dep:clap-sys", "dep:libloading", "dep:oxrdf", "dep:oxttl"]
 
 [dependencies]
 serde.workspace = true
@@ -23,6 +23,8 @@ libc = "0.2"
 memmap2 = "0.9"
 clap-sys = { version = "0.6", optional = true }
 libloading = { version = "0.9", optional = true }
+oxrdf = { version = "0.3", optional = true }
+oxttl = { version = "0.2", optional = true }
 
 [dev-dependencies]
 mm-testdir.workspace = true

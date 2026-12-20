@@ -1,4 +1,4 @@
-//! A CLAP file with five plugins, for headless tests of plugin hosting.
+//! A CLAP file with five plugins (and an LV2 bundle, see [`lv2_bundle`]), for headless tests of plugin hosting.
 //!
 //! - [`GAIN_ID`]: a gain effect whose state is its gain. Setting the `Fault`
 //!   parameter makes it crash or hang.
@@ -14,6 +14,8 @@
 //! A copy named `crash-on-scan.clap` or `hang-on-scan.clap` does that while being
 //! loaded. [`clap_file`] puts a copy where a test can load it.
 
+#[cfg(unix)]
+mod lv2;
 #[cfg(unix)]
 mod plugin;
 
@@ -95,4 +97,192 @@ pub fn clap_file(dir: &std::path::Path, name: &str) -> std::io::Result<std::path
     let to = dir.join(name);
     std::fs::copy(built, &to)?;
     Ok(to)
+}
+
+/// Ids of the LV2 plugins in [`lv2_bundle`]. Ports are named by symbol.
+pub const LV2_GAIN: &str = "urn:mm:test:gain";
+pub const LV2_DELAY: &str = "urn:mm:test:delay";
+pub const LV2_SINE: &str = "urn:mm:test:sine";
+pub const LV2_SIDECHAIN: &str = "urn:mm:test:sidechain";
+pub const LV2_CLOCK: &str = "urn:mm:test:clock";
+/// Multiplies by twice its `load` port, worked out by its worker and kept as
+/// plugin state.
+pub const LV2_WORKER: &str = "urn:mm:test:worker";
+
+const PREFIXES: &str = "\
+@prefix lv2: <http://lv2plug.in/ns/lv2core#> .
+@prefix atom: <http://lv2plug.in/ns/ext/atom#> .
+@prefix urid: <http://lv2plug.in/ns/ext/urid#> .
+@prefix work: <http://lv2plug.in/ns/ext/worker#> .
+@prefix midi: <http://lv2plug.in/ns/ext/midi#> .
+@prefix time: <http://lv2plug.in/ns/ext/time#> .
+@prefix units: <http://lv2plug.in/ns/extensions/units#> .
+@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
+@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
+@prefix doap: <http://usefulinc.com/ns/doap#> .
+";
+
+fn port(index: usize, types: &str, symbol: &str, name: &str, rest: &str) -> String {
+    format!(
+        "[ a {types} ; lv2:index {index} ; lv2:symbol \"{symbol}\" ; lv2:name \"{name}\" {rest} ]"
+    )
+}
+
+fn audio(index: usize, direction: &str, symbol: &str, rest: &str) -> String {
+    let types = format!("lv2:{direction}Port, lv2:AudioPort");
+    port(index, &types, symbol, symbol, rest)
+}
+
+fn control(index: usize, symbol: &str, name: &str, range: (f32, f32, f32), rest: &str) -> String {
+    let (min, max, default) = range;
+    let range =
+        format!("; lv2:minimum {min:.1} ; lv2:maximum {max:.1} ; lv2:default {default:.1} {rest}");
+    port(
+        index,
+        "lv2:InputPort, lv2:ControlPort",
+        symbol,
+        name,
+        &range,
+    )
+}
+
+fn events(index: usize, supports: &str) -> String {
+    let types = "lv2:InputPort, atom:AtomPort";
+    let rest = format!("; atom:bufferType atom:Sequence ; atom:supports {supports}");
+    port(index, types, "events", "Events", &rest)
+}
+
+fn stereo() -> Vec<String> {
+    vec![
+        audio(0, "Input", "in_l", ""),
+        audio(1, "Input", "in_r", ""),
+        audio(2, "Output", "out_l", ""),
+        audio(3, "Output", "out_r", ""),
+    ]
+}
+
+/// What the bundle says about its plugins: URI, class, name, extra, ports.
+fn plugins() -> Vec<(
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    Vec<String>,
+)> {
+    let gain = |mut ports: Vec<String>| {
+        ports.push(control(
+            4,
+            "gain",
+            "Gain",
+            (0.0, 2.0, 1.0),
+            "; units:unit units:coef",
+        ));
+        ports.push(control(
+            5,
+            "fault",
+            "Fault",
+            (0.0, 3.0, 0.0),
+            "; lv2:portProperty lv2:integer",
+        ));
+        ports.push(control(
+            6,
+            "divide",
+            "Divide",
+            (1.0, 4.0, 1.0),
+            "; lv2:portProperty lv2:enumeration ; \
+             lv2:scalePoint [ rdfs:label \"Off\" ; rdf:value 1 ], [ rdfs:label \"Half\" ; rdf:value 2 ], \
+             [ rdfs:label \"Quarter\" ; rdf:value 4 ]",
+        ));
+        ports
+    };
+    let mut delay = stereo();
+    delay.push(control(
+        4,
+        "delay",
+        "Delay",
+        (1.0, 4096.0, 64.0),
+        "; lv2:portProperty lv2:integer",
+    ));
+    delay.push(port(
+        5,
+        "lv2:OutputPort, lv2:ControlPort",
+        "latency",
+        "Latency",
+        "; lv2:portProperty lv2:reportsLatency",
+    ));
+    let sine = vec![
+        events(0, "midi:MidiEvent"),
+        audio(1, "Output", "out", ""),
+        control(2, "gain", "Level", (0.0, 2.0, 1.0), ""),
+    ];
+    let side = "; lv2:portProperty lv2:isSideChain, lv2:connectionOptional";
+    let sidechain = vec![
+        audio(0, "Input", "in_l", ""),
+        audio(1, "Input", "in_r", ""),
+        audio(2, "Input", "key_l", side),
+        audio(3, "Input", "key_r", side),
+        audio(4, "Output", "out_l", ""),
+        audio(5, "Output", "out_r", ""),
+    ];
+    let clock = vec![
+        events(0, "time:Position"),
+        audio(1, "Output", "out_l", ""),
+        audio(2, "Output", "out_r", ""),
+    ];
+    let mut worker = stereo();
+    worker.push(control(4, "load", "Load", (0.0, 8.0, 0.5), ""));
+    let state = "; lv2:extensionData <http://lv2plug.in/ns/ext/state#interface>";
+    let works = "; lv2:requiredFeature work:schedule ; \
+        lv2:extensionData work:interface, <http://lv2plug.in/ns/ext/state#interface>";
+    vec![
+        (
+            LV2_GAIN,
+            "lv2:AmplifierPlugin",
+            "Test Gain",
+            state,
+            gain(stereo()),
+        ),
+        (LV2_DELAY, "lv2:DelayPlugin", "Test Delay", "", delay),
+        (LV2_SINE, "lv2:InstrumentPlugin", "Test Sine", "", sine),
+        (
+            LV2_SIDECHAIN,
+            "lv2:UtilityPlugin",
+            "Test Sidechain",
+            "",
+            sidechain,
+        ),
+        (LV2_CLOCK, "lv2:UtilityPlugin", "Test Clock", "", clock),
+        (
+            LV2_WORKER,
+            "lv2:UtilityPlugin",
+            "Test Worker",
+            works,
+            worker,
+        ),
+    ]
+}
+
+/// Write an LV2 bundle holding the test plugins into `dir` as `name` (ending in
+/// `.lv2`). Like [`clap_file`], only for tests run by cargo.
+pub fn lv2_bundle(dir: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    let bundle = dir.join(name);
+    std::fs::create_dir_all(&bundle)?;
+    let library = format!("plugin{}", std::env::consts::DLL_SUFFIX);
+    clap_file(&bundle, &library)?;
+    let mut manifest = PREFIXES.to_string();
+    let mut described = PREFIXES.to_string();
+    for (uri, class, name, extra, ports) in plugins() {
+        manifest += &format!(
+            "<{uri}> a lv2:Plugin ; lv2:binary <{library}> ; rdfs:seeAlso <plugins.ttl> .\n"
+        );
+        described += &format!(
+            "<{uri}> a lv2:Plugin, {class} ; doap:name \"{name}\" ; \
+             lv2:minorVersion 1 ; lv2:microVersion 0 ; \
+             lv2:requiredFeature urid:map {extra} ;\n  lv2:port {} .\n",
+            ports.join(",\n    ")
+        );
+    }
+    std::fs::write(bundle.join("manifest.ttl"), manifest)?;
+    std::fs::write(bundle.join("plugins.ttl"), described)?;
+    Ok(bundle)
 }

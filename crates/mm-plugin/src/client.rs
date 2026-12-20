@@ -534,6 +534,7 @@ impl Plugin {
                 sample_rate: config.sample_rate,
                 max_block: config.max_block as u32,
                 shm: shm_path.clone(),
+                offline: offline.is_some(),
             };
             // No supervisor yet, so the timeout here is ours alone.
             let reply = match write_frame(&mut control.stdin, &request, &[]) {

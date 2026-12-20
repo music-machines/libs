@@ -5,8 +5,15 @@
 //! plugin prints goes to standard error.
 
 mod audio;
-mod instance;
+mod backend;
+mod clap;
+mod clap_audio;
+mod lv2;
+mod lv2_abi;
+mod lv2_audio;
+mod lv2_ttl;
 
+use std::cell::Cell;
 use std::ffi::OsString;
 use std::fs::File;
 use std::io::Write;
@@ -24,17 +31,31 @@ use crate::shm::Shm;
 use crate::wire::{read_frame, write_frame, Request, Response};
 
 use audio::AudioHandle;
-use instance::{Instance, Library};
+use backend::Instance;
+
+thread_local! {
+    static IS_MAIN: Cell<bool> = const { Cell::new(false) };
+    static IS_AUDIO: Cell<bool> = const { Cell::new(false) };
+}
+
+fn mark_audio_thread() {
+    IS_AUDIO.set(true);
+}
+
+/// Whether `path` is an LV2 bundle rather than a `.clap` file.
+fn is_lv2(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "lv2")
+}
 
 /// Run the host with `args`, not including the program name: `serve`, or
-/// `scan <file.clap>`.
+/// `scan <file.clap or bundle.lv2>`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let mut args = args.into_iter();
     let mode = args.next();
     let result = match (mode.as_deref().and_then(|m| m.to_str()), args.next()) {
         (Some("serve"), None) => serve(),
         (Some("scan"), Some(path)) => scan(Path::new(&path)),
-        _ => Err(anyhow!("usage: serve | scan <file.clap>")),
+        _ => Err(anyhow!("usage: serve | scan <file.clap | bundle.lv2>")),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -73,16 +94,19 @@ fn exit_now() -> ! {
 
 fn scan(path: &Path) -> Result<()> {
     let (_, mut out) = take_stdio()?;
-    instance::mark_main_thread();
-    let library = Library::open(path)?;
-    let found = library.descriptors();
+    IS_MAIN.set(true);
+    let found = if is_lv2(path) {
+        lv2_ttl::Bundle::open(path)?.descriptors()?
+    } else {
+        clap::Library::open(path)?.descriptors()
+    };
     out.write_all(&serde_json::to_vec(&found)?)?;
     out.flush()?;
     exit_now()
 }
 
 struct Loaded {
-    instance: Arc<Instance>,
+    instance: Arc<dyn Instance>,
     audio: AudioHandle,
     shm: Arc<Shm>,
     restarted: Instant,
@@ -138,7 +162,7 @@ impl Loaded {
 
 fn serve() -> Result<()> {
     let (mut input, mut output) = take_stdio()?;
-    instance::mark_main_thread();
+    IS_MAIN.set(true);
 
     // Reading on its own thread means the engine going away is noticed even
     // while a plugin call is stuck.
@@ -186,14 +210,19 @@ fn handle(
         sample_rate,
         max_block,
         shm,
+        offline,
     } = request
     {
         if loaded.is_some() {
             bail!("already loaded");
         }
         let shm = Arc::new(Shm::open(&shm).context("opening shared memory")?);
-        let instance = Arc::new(Instance::load(&path, &id, sample_rate, max_block)?);
-        let mut info = instance.info.clone();
+        let instance: Arc<dyn Instance> = if is_lv2(&path) {
+            Arc::new(lv2::Lv2::load(&path, &id, sample_rate, max_block, offline)?)
+        } else {
+            Arc::new(clap::Clap::load(&path, &id, sample_rate, max_block)?)
+        };
+        let mut info = instance.info();
         let audio = audio::start(
             instance.clone(),
             shm.clone(),
@@ -223,7 +252,13 @@ fn handle(
         }
         Request::SaveState => Ok((Response::Ok, loaded.instance.save_state()?)),
         Request::LoadState => {
-            loaded.instance.load_state(&blob)?;
+            if loaded.instance.restores_while_stopped() {
+                loaded
+                    .audio
+                    .while_stopped(|| loaded.instance.load_state(&blob))?;
+            } else {
+                loaded.instance.load_state(&blob)?;
+            }
             ok(Response::Ok)
         }
         Request::Settle => {

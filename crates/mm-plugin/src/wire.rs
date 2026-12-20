@@ -19,6 +19,8 @@ pub(crate) enum Request {
         sample_rate: f64,
         max_block: u32,
         shm: std::path::PathBuf,
+        /// The engine waits for every block: the host may take its time.
+        offline: bool,
     },
     Params,
     SetParam {
