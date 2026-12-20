@@ -4,6 +4,7 @@ import { AudioSettingsForm } from "./AudioSettingsForm";
 import {
   bufferOptions,
   chooseDevice,
+  chooseMidiPort,
   deviceKey,
   deviceOptions,
   rateOptions,
@@ -58,6 +59,15 @@ describe("audio settings", () => {
         onChange={() => {}}
       />,
     );
-    for (const text of ["512 frames", "48000 Hz", "not connected", "Keys", "MIDI input"]) expect(html).toContain(text);
+    for (const text of ["512 frames", "48000 Hz", "not connected", "Keys", "MIDI inputs"]) expect(html).toContain(text);
+  });
+
+  it("chooses several MIDI inputs, and keeps one that is away", () => {
+    const two = chooseMidiPort(chooseMidiPort({}, "Keys", true), "Pads", true);
+    expect(two).toEqual({ midi_input: "Keys", more_midi_inputs: ["Pads"] });
+    expect(chooseMidiPort(two, "Keys", false)).toEqual({ midi_input: "Pads" });
+    expect(chooseMidiPort({ midi_input: "Pads" }, "Pads", false)).toEqual({ midi_input: null });
+    const html = renderToStaticMarkup(<AudioSettingsForm state={{ ...state, settings: two }} midiInputs={[{ name: "Keys" }]} onChange={() => {}} />);
+    expect(html).toContain("Pads (not connected)");
   });
 });

@@ -10,6 +10,8 @@ export interface AudioSettings {
   sample_rate?: number | null;
   buffer_frames?: number | null;
   midi_input?: string | null;
+  /** Ports open beside `midi_input`. */
+  more_midi_inputs?: string[];
 }
 
 export interface AudioDevice {
@@ -111,3 +113,18 @@ export function bufferOptions(state: AudioState) {
 }
 
 export const asNumber = (value: string): number | null => (value ? Number(value) : null);
+
+/** Every chosen MIDI input, each once. */
+export function midiPorts(s: AudioSettings): string[] {
+  return [...new Set([...(s.midi_input ? [s.midi_input] : []), ...(s.more_midi_inputs ?? [])])];
+}
+
+/** `s` with `name` chosen or not. */
+export function chooseMidiPort(s: AudioSettings, name: string, on: boolean): AudioSettings {
+  const others = midiPorts(s).filter((p) => p !== name);
+  const [first, ...rest] = on ? [...others, name] : others;
+  const next: AudioSettings = { ...s, midi_input: first ?? null };
+  if (rest.length) next.more_midi_inputs = rest;
+  else delete next.more_midi_inputs;
+  return next;
+}

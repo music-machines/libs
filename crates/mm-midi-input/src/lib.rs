@@ -10,6 +10,7 @@
 //! `mm_midi::MidiNode::take_live_sender`.
 
 mod mock;
+mod output;
 
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod devices;
@@ -22,7 +23,10 @@ pub use mm_midi::MidiMessage;
 
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 pub use devices::Devices;
+#[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
+pub use devices::OutputDevices;
 pub use mock::MockInputs;
+pub use output::{MidiOutputs, MidiSink, MockOutputs, Sent};
 
 /// A port that sends MIDI.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +46,9 @@ pub struct Received {
 /// Called for every message from an open port.
 pub type Handler = Box<dyn FnMut(Received) + Send>;
 
+/// Called for every message from an open port, as its bytes and when it arrived.
+pub type RawHandler = Box<dyn FnMut(Instant, &[u8]) + Send>;
+
 /// An open port. Dropping it closes the port; no handler call starts after that.
 pub struct Connection {
     port: InputPort,
@@ -59,9 +66,22 @@ pub trait MidiInputs: Send {
     /// The ports there are now.
     fn ports(&self) -> Result<Vec<InputPort>>;
 
-    /// Open the port `query` names (see [`find_port`]). Messages that
+    /// Open the port `query` names (see [`find_port`]), for every message it
+    /// sends, clock and timecode among them.
+    fn connect_raw(&self, query: &str, handler: RawHandler) -> Result<Connection>;
+
+    /// Open the port `query` names for its channel messages. Those that
     /// [`MidiMessage`] cannot hold are dropped.
-    fn connect(&self, query: &str, handler: Handler) -> Result<Connection>;
+    fn connect(&self, query: &str, mut handler: Handler) -> Result<Connection> {
+        self.connect_raw(
+            query,
+            Box::new(move |at, bytes| {
+                if let Some(msg) = MidiMessage::from_bytes(bytes) {
+                    handler(Received { at, msg });
+                }
+            }),
+        )
+    }
 }
 
 /// The port whose id or name is `query`, or else the only one whose name
