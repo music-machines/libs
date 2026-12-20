@@ -1,7 +1,9 @@
 //! The audio types the other crates share. No dependencies, builds anywhere.
 
+mod feed;
 mod peaks;
 
+pub use feed::{VoiceFeed, VoiceRead};
 pub use peaks::{MinMax, Peaks, PeaksBuilder, BASE_BUCKET};
 
 /// Random access to stereo audio, read by the playback nodes on the audio thread.
