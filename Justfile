@@ -54,12 +54,13 @@ ts: install
     pnpm typecheck
     pnpm test
 
-alias clap := clap-check
+alias clap := plugin-check
+alias clap-check := plugin-check
 
-# Check each installed CLAP plugin (or those in the given folders): load, set parameters, play,
+# Check each installed CLAP and LV2 plugin (or those in the given folders): load, set parameters, play,
 # restore state. No audio device and no window
-clap-check *dirs:
-    cargo run -q -p mm-plugin --features host --example clap -- {{dirs}}
+plugin-check *dirs:
+    cargo run -q -p mm-plugin --features host --example check -- {{dirs}}
 
 # Split a song into stems (downloads a runtime on first build): `just separate song.mp3 out/`
 separate input out *args:

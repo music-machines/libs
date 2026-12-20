@@ -1,6 +1,7 @@
 # mm-plugin
 
-Hosts [CLAP](https://cleveraudio.org) plugins in a separate process. The engine
+Hosts [CLAP](https://cleveraudio.org) and [LV2](https://lv2plug.in) plugins in a
+separate process. The engine
 never loads plugin code: audio and events cross through shared memory, and if the
 plugin crashes or hangs, the engine keeps running and the plugin is bypassed.
 
@@ -34,12 +35,16 @@ Either build the `mm-plugin-host` binary (`--features host`), or enable the
 subcommand, then pass `HostCommand::new(current_exe).arg("that-subcommand")`.
 Without the feature the engine side pulls in no plugin-loading code.
 
-`scan_files` reads what each `.clap` file contains, one process per file, so a
-plugin that crashes or hangs while loading is reported and skipped.
-`default_search_paths` covers `$CLAP_PATH`, `~/.clap` and the system folders.
+`scan_files` reads what each `.clap` file or `.lv2` bundle contains, one process
+each, so a plugin that crashes or hangs while loading is reported and skipped.
+`default_search_paths` covers `$CLAP_PATH`, `~/.clap`, `$LV2_PATH` or `~/.lv2`,
+and the system folders.
+
+`Plugin::load` takes the file or bundle and the plugin's id: a CLAP id or an LV2
+URI. Everything else is the same for both.
 
 To check installed plugins without an audio device or a window, run
-`just clap-check` (or `just clap-check path/to/folder`). Each one is loaded, has
+`just plugin-check` (or `just plugin-check path/to/folder`). Each one is loaded, has
 parameters set and read back, is played, and has its state restored into a second
 instance; `--only TEXT` narrows it by name or id.
 
@@ -89,16 +94,35 @@ Clones of a `PluginProcessor` continue one stream, so you can rebuild a render
 graph without restarting the plugin. Only one thread may process at a time.
 Drop the last clone off the audio thread.
 
+## LV2
+
+No system library is needed: the host reads a bundle's Turtle files itself and
+loads the plugin.
+
+- Offered to plugins: `urid:map` and `unmap`, `options` with the block length and
+  sample rate, `bufsz:boundedBlockLength`, `work:schedule`, `log`, and
+  `state:mapPath` and `freePath`. A plugin requiring anything else is refused
+  with the feature's name.
+- Parameters are the control input ports. A port's id is a hash of its symbol.
+  A block is run in pieces so that each change lands on its frame.
+- The state holds the control ports and the plugin's `state` properties.
+- Latency comes from the port that reports it, and follows it while running.
+- A sidechain is an input marked `lv2:isSideChain` or in a sidechain port group.
+- Offline, the worker's jobs finish before the next block, so renders repeat.
+- Not supported: presets, `patch:` parameters (such as file paths), old event
+  ports, default state, and tails (LV2 does not say).
+
 ## Limits
 
 - Linux is the only system tested. It builds on other Unixes, with polling in
   place of futexes, and only its data types exist elsewhere.
 - No plugin windows. Parameter changes a plugin makes itself are seen the next
   time you ask for `params`.
-- No loop points or recording state in the transport, and no modulation, note
-  expression or sidechain inputs.
+- No loop points or recording state in the transport, and no modulation or note
+  expression.
 - Audio is stereo, on each plugin's first port: a mono port gets the average,
-  and further ports (side chains, separate outputs) get silence or are ignored.
+  a CLAP plugin's second input port is its sidechain, and further ports get
+  silence or are ignored.
 - The host asks for `SCHED_FIFO` and carries on without it if refused, which can
   show up as late blocks on a busy system. See `PluginProcessor::late_blocks`.
 - Restarts are at most one every 50 ms.

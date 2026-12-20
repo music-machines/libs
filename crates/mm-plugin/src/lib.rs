@@ -1,4 +1,4 @@
-//! CLAP plugin hosting in a separate process.
+//! CLAP and LV2 plugin hosting in a separate process.
 //!
 //! The engine side ([`Plugin`], [`PluginProcessor`], [`PluginEffect`],
 //! [`PluginInstrument`]) never loads plugin code. It starts a host process, sends

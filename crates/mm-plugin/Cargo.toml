@@ -4,7 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
-description = "Out-of-process CLAP plugin hosting with crash and hang isolation"
+description = "Out-of-process CLAP and LV2 plugin hosting with crash and hang isolation"
 
 [features]
 # Code that loads plugins, for the host process: `mm_plugin::host` and the
@@ -33,7 +33,7 @@ mm-plugin-test = { path = "../mm-plugin-test" }
 mm-testing.workspace = true
 
 [[example]]
-name = "clap"
+name = "check"
 required-features = ["host"]
 
 [[bin]]

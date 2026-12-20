@@ -1,4 +1,4 @@
-//! Check installed CLAP plugins, with no audio device and no plugin window.
+//! Check installed CLAP and LV2 plugins, with no audio device and no plugin window.
 //!
 //! Every plugin found is loaded, has some parameters set and read back, is
 //! played for a second (a chord for instruments, a tone for effects), has its
@@ -6,10 +6,10 @@
 //! a live audio callback would run it.
 //!
 //! ```sh
-//! cargo run -p mm-plugin --features host --example clap [--only TEXT] [folder...]
+//! cargo run -p mm-plugin --features host --example check [--only TEXT] [folder...]
 //! ```
 //!
-//! It is its own host process: `clap host ...` runs the host. Exits 1 if any
+//! It is its own host process: `check host ...` runs the host. Exits 1 if any
 //! plugin failed. Warnings are things worth a look that a correct plugin may
 //! still do, such as staying silent or rounding a value.
 
@@ -232,7 +232,7 @@ fn check(
             warnings.push(format!("restored state differs: {}", few(&differ)));
         }
     } else {
-        warnings.push("no state extension".into());
+        warnings.push("no saved state".into());
     }
     let latency = plugin.latency();
     drop(plugin);
