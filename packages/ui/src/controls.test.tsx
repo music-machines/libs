@@ -1,6 +1,6 @@
 import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it } from "vitest";
-import { IconToggle, PlayIcon, Tabs, UiProvider } from "./index";
+import { IconToggle, Lcd, Meter, PlayIcon, Tabs, UiProvider } from "./index";
 
 describe("base controls", () => {
   it("an icon toggle is a named button that says whether it is on", () => {
@@ -22,5 +22,23 @@ describe("base controls", () => {
     );
     expect(html).toContain("notes");
     expect(html).not.toContain("strips");
+  });
+});
+
+describe("the control bar's readouts", () => {
+  it("an LCD cell's box is as wide as it says, and a plain value is a named readout", () => {
+    const html = renderToStaticMarkup(<Lcd label="Position" cells={[{ caption: "Time", chars: 10, value: "0:00.000", big: true }, { caption: "Rate", chars: 5, value: <button>48</button> }]} />);
+    expect(html).toContain('aria-label="Position"');
+    expect(html).toContain('<output aria-label="Time">0:00.000</output>');
+    expect(html).toContain("width:10ch");
+    expect(html).toContain("<button>48</button>");
+  });
+
+  it("a horizontal meter covers its bar from the end, not from the top", () => {
+    const flat = renderToStaticMarkup(<Meter label="Input level" orientation="horizontal" channels={[{ peak: -Infinity, rms: -Infinity }]} />);
+    expect(flat).toContain("mm-meter-flat");
+    expect(flat).toContain("width:100%");
+    expect(flat).not.toContain("height:100%");
+    expect(renderToStaticMarkup(<Meter label="Level" channels={[{ peak: -Infinity, rms: -Infinity }]} />)).toContain("height:100%");
   });
 });
