@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use anyhow::{anyhow, Context, Result};
 use symphonia::core::audio::SampleBuffer;
@@ -24,17 +24,19 @@ mod resample;
 mod shape;
 mod store;
 pub mod stream;
+mod voices;
 
 pub use encode::{
     encode, encode_source, encode_tagged, encode_with, encode_with_progress, tag_args,
     ExportOptions, FlacBits, Format, Mp3Quality, Tag, WavBits,
 };
-pub use mm_core::{AudioClip, SampleSource};
+pub use mm_core::{AudioClip, SampleSource, VoiceFeed, VoiceRead};
 pub use progress::{Cancelled, Progress};
 pub use resample::{resample, resample_with};
 pub use shape::{measure_loudness, Gain, Quantised};
 pub use store::{AssetId, AssetStore};
 pub use stream::{Placement, Schedule, StreamCache, StreamFile, StreamWriter};
+pub use voices::VoiceStreams;
 
 /// A decoded file, plus what the stereo clip no longer shows.
 #[derive(Debug)]
@@ -329,6 +331,25 @@ impl<'a> Keeping<'a> {
     }
 }
 
+/// Seconds of a sample on disk that an instrument keeps in memory, so a note
+/// can start at once.
+const HEAD_SECONDS: u32 = 1;
+
+/// Audio for an instrument to play.
+pub struct Sample {
+    /// All of it, or its first second if there is a `tail`.
+    pub head: Arc<AudioClip>,
+    /// All of a long one, to read the rest from.
+    pub tail: Option<Arc<dyn SampleSource>>,
+    /// The page cache the tail reads, to be kept filled through
+    /// [`VoiceStreams`]; `None` offline, where the tail reads the disk itself.
+    pub cache: Option<Arc<StreamCache>>,
+}
+
+/// The head of a sample on disk and the pages its instruments share, apart
+/// from the timeline's, which would evict them.
+type Heads = Arc<Mutex<HashMap<String, (Arc<AudioClip>, Arc<StreamCache>)>>>;
+
 /// Decoded audio, keyed by a name the caller chooses.
 ///
 /// Everything is held in memory unless [`MediaLibrary::stream_over`] is used,
@@ -339,6 +360,8 @@ pub struct MediaLibrary {
     disk: HashMap<String, Arc<StreamCache>>,
     streaming: Option<(f64, PathBuf)>,
     offline: bool,
+    heads: Heads,
+    voices: VoiceStreams,
 }
 
 impl MediaLibrary {
@@ -381,6 +404,69 @@ impl MediaLibrary {
     /// The page cache under `key`, if that audio is on disk.
     pub fn cache(&self, key: &str) -> Option<&Arc<StreamCache>> {
         self.disk.get(key)
+    }
+
+    /// The samplers playing this library's audio from disk.
+    pub fn voices(&self) -> &VoiceStreams {
+        &self.voices
+    }
+
+    /// Whether any audio is on disk.
+    pub fn is_streaming(&self) -> bool {
+        !self.disk.is_empty()
+    }
+
+    /// Reads by instruments that wanted audio which was not in memory yet.
+    pub fn voice_underruns(&self) -> u64 {
+        let heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+        heads.values().map(|(_, cache)| cache.underruns()).sum()
+    }
+
+    /// `key` for an instrument: whole if it is in memory, else its head and
+    /// something to read the rest from.
+    pub fn sample(&self, key: &str) -> Option<Sample> {
+        if let Some(clip) = self.clips.get(key) {
+            return Some(Sample {
+                head: clip.clone(),
+                tail: None,
+                cache: None,
+            });
+        }
+        let file = self.disk.get(key)?.file();
+        let mut heads = self.heads.lock().unwrap_or_else(|e| e.into_inner());
+        let held = heads
+            .get(key)
+            .filter(|(_, cache)| Arc::ptr_eq(cache.file(), file));
+        let (head, cache) = match held {
+            Some((head, cache)) => (head.clone(), cache.clone()),
+            None => {
+                let rate = file.sample_rate();
+                let frames = file.frames().min(u64::from(rate * HEAD_SECONDS)) as usize;
+                let (mut l, mut r) = (vec![0.0; frames], vec![0.0; frames]);
+                file.read_at(0, &mut l, &mut r).ok()?;
+                let head = Arc::new(AudioClip {
+                    sample_rate: rate,
+                    l,
+                    r,
+                });
+                let cache = Arc::new(StreamCache::new(file.clone()));
+                heads.insert(key.to_string(), (head.clone(), cache.clone()));
+                (head, cache)
+            }
+        };
+        Some(if self.offline {
+            Sample {
+                head,
+                tail: Some(file.clone()),
+                cache: None,
+            }
+        } else {
+            Sample {
+                head,
+                tail: Some(cache.clone()),
+                cache: Some(cache),
+            }
+        })
     }
 
     /// Something to play `key` from, wherever it is kept.

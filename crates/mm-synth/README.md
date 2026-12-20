@@ -49,6 +49,12 @@ clips it.
 
 ## Sampler
 
+Zones map samples to key and velocity ranges, may loop between two points, and
+zones with a `round_robin` number take turns on a key. A long sample can keep
+only its start in memory and read the rest from a `SampleSource`
+(`Zone::streamed`); the sampler then says where its voices are through a
+`VoiceFeed`, which `mm_media::VoiceStreams` uses to read ahead.
+
 ```rust
 use std::sync::Arc;
 use mm_core::AudioClip;

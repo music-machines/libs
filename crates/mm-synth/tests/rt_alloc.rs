@@ -4,7 +4,7 @@ mod common;
 use std::sync::Arc;
 
 use common::*;
-use mm_core::AudioClip;
+use mm_core::{AudioClip, VoiceFeed};
 use mm_midi::{Instrument, MidiMessage};
 use mm_synth::{
     DrumMachine, Pad, Sampler, SamplerParams, SoundFont, SoundFontParams, SoundFontSynth, Synth,
@@ -103,14 +103,27 @@ fn sampler_never_allocates() {
     });
     let mut looped = Zone::new(clip.clone(), 60);
     looped.loop_range = Some((1_000, 15_000));
+    looped.round_robin = 1;
+    let head = Arc::new(AudioClip {
+        sample_rate: 44_100,
+        l: clip.l[..500].to_vec(),
+        r: clip.r[..500].to_vec(),
+    });
+    let mut streamed = Zone::new(head, 60).streamed(clip.clone(), 0).keys(0, 70);
+    streamed.round_robin = 2;
     let mut s = Sampler::new(
-        vec![looped.keys(0, 70), Zone::new(clip, 72).keys(71, 127)],
+        vec![
+            looped.keys(0, 70),
+            streamed,
+            Zone::new(clip, 72).keys(71, 127),
+        ],
         SamplerParams {
             voices: 4,
             ..SamplerParams::default()
         },
         SR,
-    );
+    )
+    .with_feed(Arc::new(VoiceFeed::new(4)));
     drive(&mut s);
     assert_eq!(mm_testing::count_allocations(|| drive(&mut s)), 0);
 }
