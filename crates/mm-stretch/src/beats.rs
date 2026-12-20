@@ -6,7 +6,7 @@
 //! performance that speeds up or slows down is followed. Beats that land by an
 //! onset are then placed on its sample.
 
-use crate::onsets::{flux, onsets};
+use crate::onsets::{flux, onsets, Onset};
 use crate::tempo::tempo;
 use crate::{Cancelled, Progress};
 
@@ -20,6 +20,8 @@ const EVERY_SECS: f64 = 1.0;
 const DRIFT: f64 = 1.35;
 /// What an interval unlike the local period costs.
 const TIGHTNESS: f64 = 100.0;
+/// The fewest onsets a tempo is guessed from the gaps of.
+const MIN_HITS: usize = 8;
 /// An onset this close to a beat is the beat.
 const SNAP_SECS: f64 = 0.07;
 
@@ -31,11 +33,12 @@ pub fn beats(
     sample_rate: u32,
     progress: &mut Progress,
 ) -> Result<Vec<usize>, Cancelled> {
-    let Some(overall) = overall_bpm(channels, sample_rate, &mut |p| progress(p * 0.3))? else {
-        return Ok(Vec::new());
-    };
+    let steady = overall_bpm(channels, sample_rate, &mut |p| progress(p * 0.3))?;
     let (curve, hop, _) = flux(channels, sample_rate, &mut |p| progress(0.3 + p * 0.3))?;
     let hits = onsets(channels, sample_rate, &mut |p| progress(0.6 + p * 0.3))?;
+    let Some(overall) = steady.or_else(|| usual_gap_bpm(&hits, sample_rate)) else {
+        return Ok(Vec::new());
+    };
     let rate = f64::from(sample_rate) / hop as f64;
     let n = curve.len();
     let mean = curve.iter().map(|&x| f64::from(x)).sum::<f64>() / n as f64;
@@ -134,6 +137,26 @@ fn overall_bpm(
     }
     found.sort_by(f64::total_cmp);
     Ok(found.get(found.len() / 2).copied())
+}
+
+/// For a short performance that changes pace too much to repeat: the tempo of
+/// the usual gap between one onset and the next, doubled or halved into the
+/// range most music is counted in.
+fn usual_gap_bpm(hits: &[Onset], sample_rate: u32) -> Option<f64> {
+    if hits.len() < MIN_HITS {
+        return None;
+    }
+    let mut gaps: Vec<usize> = hits.windows(2).map(|w| w[1].frame - w[0].frame).collect();
+    gaps.sort_unstable();
+    let gap = gaps[gaps.len() / 2];
+    let mut bpm = 60.0 * f64::from(sample_rate) / gap.max(1) as f64;
+    while bpm > 180.0 {
+        bpm /= 2.0;
+    }
+    while bpm < 70.0 {
+        bpm *= 2.0;
+    }
+    Some(bpm)
 }
 
 /// The length of a beat, in windows, around each window.

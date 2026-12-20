@@ -56,6 +56,16 @@ fn a_performance_that_speeds_up_is_followed() {
 }
 
 #[test]
+fn a_short_performance_that_speeds_up_is_still_found() {
+    let mut at = vec![0.8];
+    for i in 0..19 {
+        let bpm = 100.0 + 30.0 * f64::from(i) / 18.0;
+        at.push(at.last().unwrap() + 60.0 / bpm);
+    }
+    check(&find(&hits(&at, at[19] + 1.0)), &at);
+}
+
+#[test]
 fn a_rest_is_counted_through() {
     let all: Vec<f64> = (0..24).map(|i| 0.4 + f64::from(i) * 0.5).collect();
     let mut played = all.clone();
