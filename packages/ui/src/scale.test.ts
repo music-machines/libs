@@ -33,3 +33,15 @@ describe("the fader scale", () => {
     expect(keyStep("a", 0, -60, 6, 0.5)).toBeUndefined();
   });
 });
+
+describe("a scale that goes past the meter's", () => {
+  it("keeps its marks in order and comes back to the level it was given", () => {
+    expect(dbToPosition(12, 12)).toBe(1);
+    expect(dbToPosition(6, 12)).toBeCloseTo(0.9);
+    expect(positionToDb(1, 12)).toBeCloseTo(12);
+    expect(positionToDb(dbToPosition(9, 12), 12)).toBeCloseTo(9);
+    expect(positionToDb(dbToPosition(-5, 12), 12)).toBeCloseTo(-5);
+    // The usual scale is as it was.
+    expect(dbToPosition(0)).toBeCloseTo(0.8);
+  });
+});

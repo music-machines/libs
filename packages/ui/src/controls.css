@@ -110,5 +110,4 @@
 /* The box is the value's, in `ch` of its own font; what is in it cannot widen it. */
 .mm-lcd-value { overflow: hidden; text-align: center; white-space: pre; font: 600 var(--mm-text-m)/22px var(--mm-font-lcd); font-variant-numeric: tabular-nums; }
 .mm-lcd-value.mm-lcd-big { font-size: var(--mm-text-l); }
-.mm-lcd-value output { display: block; }
-.mm-lcd span { font: var(--mm-text-xs) var(--mm-font-ui); color: var(--mm-text-dim); white-space: pre; }
+.mm-lcd-caption { font: var(--mm-text-xs) var(--mm-font-ui); color: var(--mm-text-dim); white-space: pre; }
