@@ -25,6 +25,13 @@ The handler runs on the MIDI backend's thread. To play an instrument with no
 allocation or locking on the audio thread, push the message into the queue from
 `MidiNode::take_live_sender`.
 
+## Clock, timecode and output
+
+`connect_raw` hands over every message a port sends, as bytes;
+`mm_midi::sync::SyncMessage` reads the clock and timecode ones. `MidiOutputs`
+is the other direction: `OutputDevices` for the system's ports and
+`MockOutputs`, which records what is sent.
+
 ## Features
 
 - `devices` (default): `Devices`. Turn it off to build without ALSA or any
