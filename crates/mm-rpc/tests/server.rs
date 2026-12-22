@@ -116,6 +116,27 @@ fn bad_input_gets_standard_error_codes_and_the_server_carries_on() {
 }
 
 #[test]
+fn a_line_that_is_not_utf8_is_answered_and_the_server_carries_on() {
+    let (in_read, mut in_write) = std::io::pipe().unwrap();
+    let (out_read, out_write) = std::io::pipe().unwrap();
+    in_write
+        .write_all(b"\xff\xfe junk\n{\"id\":4,\"method\":\"get\"}\n")
+        .unwrap();
+    drop(in_write);
+    let reader = std::thread::spawn(move || {
+        BufReader::new(out_read)
+            .lines()
+            .map(|l| serde_json::from_str(&l.unwrap()).unwrap())
+            .collect::<Vec<Value>>()
+    });
+    serve_stream(Counter::default(), in_read, out_write);
+    let out = reader.join().unwrap();
+    assert_eq!(out.len(), 2, "{out:?}");
+    assert_eq!(out[0]["error"]["code"], -32700);
+    assert_eq!(out[1]["result"], 0);
+}
+
+#[test]
 fn shutdown_stops_before_later_requests() {
     let out = exchange(&[
         r#"{"id":1,"method":"shutdown"}"#,
