@@ -73,9 +73,9 @@ impl Peaks {
         let data = &self.levels[level];
         (0..buckets)
             .map(|i| {
-                let a = start + (i as f64 * per_slice) as usize;
-                let b = start + ((i + 1) as f64 * per_slice).ceil() as usize;
-                let b = b.max(a + 1).min(self.frames);
+                let a = start.saturating_add((i as f64 * per_slice) as usize);
+                let b = start.saturating_add(((i + 1) as f64 * per_slice).ceil() as usize);
+                let b = b.max(a.saturating_add(1)).min(self.frames);
                 if a >= b {
                     return MinMax { min: 0.0, max: 0.0 };
                 }
@@ -141,6 +141,18 @@ mod tests {
             assert_eq!(q.iter().map(|m| m.max).fold(0.0, f32::max), 0.9);
             assert_eq!(q.iter().map(|m| m.min).fold(0.0, f32::min), -0.7);
         }
+    }
+
+    #[test]
+    fn a_range_far_past_the_audio_is_silence() {
+        let p = Peaks::build(&vec![0.5; 1000]);
+        for (start, end) in [(usize::MAX, usize::MAX), (usize::MAX - 1, usize::MAX)] {
+            assert_eq!(
+                p.query(start, end, 100),
+                vec![MinMax { min: 0.0, max: 0.0 }; 100]
+            );
+        }
+        assert_eq!(p.query(0, usize::MAX, 100).len(), 100);
     }
 
     #[test]
