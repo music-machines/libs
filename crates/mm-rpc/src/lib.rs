@@ -188,8 +188,10 @@ fn run<S: Service>(mut app: S, rx: Receiver<Msg>, exit_when_idle: bool) {
 
 fn spawn_reader(id: usize, input: impl std::io::Read + Send + 'static, tx: Sender<Msg>) {
     std::thread::spawn(move || {
-        for line in BufReader::new(input).lines() {
+        for line in BufReader::new(input).split(b'\n') {
             let Ok(line) = line else { break };
+            // Bytes that are no text get a parse error like any other bad line.
+            let line = String::from_utf8(line).unwrap_or_else(|_| "invalid UTF-8".into());
             if tx.send(Msg::Line(id, line)).is_err() {
                 return;
             }
