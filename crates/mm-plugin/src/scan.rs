@@ -1,4 +1,4 @@
-//! Finding `.clap` files and `.lv2` bundles and reading what is in them, one
+//! Finding `.clap` files and `.lv2` and `.vst3` bundles and reading what is in them, one
 //! process each so that a bad plugin cannot take the caller down.
 
 use std::io::Read;
@@ -11,7 +11,7 @@ use anyhow::{bail, Context, Result};
 use crate::client::HostCommand;
 use crate::types::{PluginDescriptor, ScanReport, ScannedPlugin};
 
-/// `$CLAP_PATH`, then the standard CLAP and LV2 folders. `$LV2_PATH`, when
+/// `$CLAP_PATH`, then the standard CLAP, LV2 and VST3 folders (and `$VST3_PATH`). `$LV2_PATH`, when
 /// set, stands in for the standard LV2 ones, as LV2 has it.
 pub fn default_search_paths() -> Vec<PathBuf> {
     let listed = |name: &str| {
@@ -32,10 +32,13 @@ pub fn default_search_paths() -> Vec<PathBuf> {
             .chain(system.map(PathBuf::from))
             .collect()
     }));
+    paths.extend(listed("VST3_PATH").unwrap_or_default());
+    paths.extend(home.as_ref().map(|h| h.join(".vst3")));
+    paths.extend(["/usr/lib/vst3", "/usr/lib64/vst3", "/usr/local/lib/vst3"].map(PathBuf::from));
     paths
 }
 
-/// Every `.clap` file and `.lv2` bundle under `dirs`, sorted, without
+/// Every `.clap` file and `.lv2` and `.vst3` bundle under `dirs`, sorted, without
 /// duplicates. Missing folders are skipped.
 pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
     fn walk(dir: &Path, depth: u32, out: &mut Vec<PathBuf>) {
@@ -47,6 +50,8 @@ pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
             let extension = |e: &str| path.extension().is_some_and(|x| x == e);
             if path.is_dir() {
                 if extension("lv2") && path.join("manifest.ttl").is_file() {
+                    out.push(path);
+                } else if extension("vst3") && path.join("Contents").is_dir() {
                     out.push(path);
                 } else if depth > 0 {
                     walk(&path, depth - 1, out);

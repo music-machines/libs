@@ -2,10 +2,10 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-/// A plugin found in a `.clap` file or an `.lv2` bundle.
+/// A plugin found in a `.clap` file, an `.lv2` bundle or a `.vst3` bundle.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginDescriptor {
-    /// The CLAP id, or the LV2 URI.
+    /// The CLAP id, the LV2 URI, or the VST3 class id in hexadecimal.
     pub id: String,
     pub name: String,
     pub vendor: String,

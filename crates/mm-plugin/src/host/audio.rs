@@ -389,6 +389,21 @@ impl Runner {
     }
 }
 
+/// The bar `at` is in: its number from 0, and where it starts in quarter notes.
+/// Bars of this signature are counted from the one given or the song's start.
+pub(super) fn bar_of(at: &Transport) -> (i32, f64) {
+    let bar = f64::from(at.numerator.max(1)) * 4.0 / f64::from(at.denominator.max(1));
+    let from = at.bar.unwrap_or(Bar {
+        number: 0,
+        start: 0.0,
+    });
+    let bars = ((at.beats - from.start) / bar).floor();
+    (
+        (f64::from(from.number) + bars) as i32,
+        from.start + bars * bar,
+    )
+}
+
 /// The song `frames` after `at`, if it is moving.
 fn advanced(at: Transport, frames: f64, sample_rate: f64) -> Transport {
     if !at.playing {

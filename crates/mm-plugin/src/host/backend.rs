@@ -11,6 +11,8 @@ use crate::types::{ParamInfo, PluginInfo, Transport};
 pub(crate) trait Instance: Send + Sync {
     fn info(&self) -> PluginInfo;
     fn params(&self) -> Vec<ParamInfo>;
+    /// A parameter is about to be changed on the audio thread.
+    fn param_set(&self, _id: u32, _value: f64) {}
     fn save_state(&self) -> Result<Vec<u8>>;
     fn load_state(&self, data: &[u8]) -> Result<()>;
     /// Whether [`Self::load_state`] must not run while the plugin processes.

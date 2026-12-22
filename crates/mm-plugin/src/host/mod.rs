@@ -1,4 +1,4 @@
-//! The host process: loads one CLAP plugin and serves it to the engine.
+//! The host process: loads one CLAP, LV2 or VST3 plugin and serves it to the engine.
 //!
 //! Call [`run`] from a `main`. The control channel is the process's standard
 //! input and output, which are moved out of the plugin's reach first; anything a
@@ -12,6 +12,9 @@ mod lv2;
 mod lv2_abi;
 mod lv2_audio;
 mod lv2_ttl;
+mod vst3;
+mod vst3_audio;
+mod vst3_com;
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -47,8 +50,13 @@ fn is_lv2(path: &Path) -> bool {
     path.extension().is_some_and(|e| e == "lv2")
 }
 
+/// Whether `path` is a VST3 bundle.
+fn is_vst3(path: &Path) -> bool {
+    path.extension().is_some_and(|e| e == "vst3")
+}
+
 /// Run the host with `args`, not including the program name: `serve`, or
-/// `scan <file.clap or bundle.lv2>`.
+/// `scan <file.clap, bundle.lv2 or bundle.vst3>`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     // This process shows no windows. Some plugins start a Qt application as
     // they load, which aborts without a display unless told to draw nowhere.
@@ -58,7 +66,9 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
     let result = match (mode.as_deref().and_then(|m| m.to_str()), args.next()) {
         (Some("serve"), None) => serve(),
         (Some("scan"), Some(path)) => scan(Path::new(&path)),
-        _ => Err(anyhow!("usage: serve | scan <file.clap | bundle.lv2>")),
+        _ => Err(anyhow!(
+            "usage: serve | scan <file.clap | bundle.lv2 | bundle.vst3>"
+        )),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -100,6 +110,8 @@ fn scan(path: &Path) -> Result<()> {
     IS_MAIN.set(true);
     let found = if is_lv2(path) {
         lv2_ttl::Bundle::open(path)?.descriptors()?
+    } else if is_vst3(path) {
+        vst3::Module::open(path)?.descriptors()
     } else {
         clap::Library::open(path)?.descriptors()
     };
@@ -222,6 +234,14 @@ fn handle(
         let shm = Arc::new(Shm::open(&shm).context("opening shared memory")?);
         let instance: Arc<dyn Instance> = if is_lv2(&path) {
             Arc::new(lv2::Lv2::load(&path, &id, sample_rate, max_block, offline)?)
+        } else if is_vst3(&path) {
+            Arc::new(vst3::Vst3::load(
+                &path,
+                &id,
+                sample_rate,
+                max_block,
+                offline,
+            )?)
         } else {
             Arc::new(clap::Clap::load(&path, &id, sample_rate, max_block)?)
         };
@@ -250,6 +270,7 @@ fn handle(
         Request::Load { .. } => unreachable!("handled above"),
         Request::Params => ok(Response::Params(loaded.instance.params())),
         Request::SetParam { id, value } => {
+            loaded.instance.param_set(id, value);
             loaded.audio.set_param(id, value)?;
             ok(Response::Ok)
         }
