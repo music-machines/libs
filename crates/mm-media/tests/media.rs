@@ -393,3 +393,32 @@ fn tags_are_written_into_every_format() {
         }
     }
 }
+
+/// ffmpeg cuts a sample down to the step below; the two 24-bit formats have to
+/// round to the nearest, as anything else writing 24 bits here does.
+#[test]
+fn a_sample_between_two_steps_of_24_bits_goes_to_the_nearer() {
+    let d = dir("round24");
+    const FULL: f32 = 8_388_608.0;
+    let l: Vec<f32> = [100.75, -100.75, 5000.25, -5000.25, 0.0, FULL, -FULL * 2.0]
+        .iter()
+        .map(|steps| steps / FULL)
+        .collect();
+    let expected: Vec<f32> = [101.0, -101.0, 5000.0, -5000.0, 0.0, FULL - 1.0, -FULL]
+        .iter()
+        .map(|steps| steps / FULL)
+        .collect();
+    let clip = AudioClip {
+        sample_rate: 48_000,
+        r: l.clone(),
+        l,
+    };
+    for format in [Format::Wav, Format::Flac] {
+        for channels in [1u16, 2] {
+            let path = d.join(format!("{channels}.{}", format.extension()));
+            encode(&clip, channels, format, &path, Path::new("ffmpeg")).unwrap();
+            let back = load(&path).unwrap();
+            assert_eq!(back.l, expected, "{format:?}, {channels} channels");
+        }
+    }
+}

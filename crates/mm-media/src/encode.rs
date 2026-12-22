@@ -292,6 +292,11 @@ pub fn encode_tagged(
         bail!("can only write mono or stereo, not {channels} channels");
     }
     let format_args = format.args(options)?;
+    let to_24_bits = match format {
+        Format::Wav => options.wav_bits == WavBits::Pcm24,
+        Format::Flac => options.flac_bits == FlacBits::Bits24,
+        _ => false,
+    };
     // The explicit protocol stops a name like `http:...` being read as a URL.
     let mut target = OsString::from("file:");
     target.push(dest);
@@ -318,7 +323,7 @@ pub fn encode_tagged(
             let mut why = Vec::new();
             stderr.read_to_end(&mut why).map(|_| why)
         });
-        let fed = feed(source, channels, stdin, progress);
+        let fed = feed(source, channels, to_24_bits, stdin, progress);
         // Kill before waiting: a cancelled encode should not finish the file.
         if matches!(&fed, Ok(false)) {
             let _ = child.kill();
@@ -343,6 +348,7 @@ pub fn encode_tagged(
 fn feed(
     source: &dyn SampleSource,
     channels: u16,
+    to_24_bits: bool,
     stdin: ChildStdin,
     progress: &mut Progress,
 ) -> std::io::Result<bool> {
@@ -356,16 +362,24 @@ fn feed(
         }
         let n = (frames - at).min(REPORT_FRAMES as u64) as usize;
         source.read(at, &mut left[..n], &mut right[..n]);
+        let fit = |x: f32| if to_24_bits { nearest_24_bit(x) } else { x };
         for (&l, &r) in left[..n].iter().zip(&right[..n]) {
             if channels == 1 {
-                w.write_all(&((l + r) * 0.5).to_le_bytes())?;
+                w.write_all(&fit((l + r) * 0.5).to_le_bytes())?;
             } else {
-                w.write_all(&l.to_le_bytes())?;
-                w.write_all(&r.to_le_bytes())?;
+                w.write_all(&fit(l).to_le_bytes())?;
+                w.write_all(&fit(r).to_le_bytes())?;
             }
         }
         at += n as u64;
     }
     w.flush()?;
     Ok(progress(1.0))
+}
+
+/// `x` on the nearest step of 24-bit PCM, which a float holds exactly. ffmpeg
+/// would cut it down to the step below.
+fn nearest_24_bit(x: f32) -> f32 {
+    const FULL: f64 = 8_388_608.0;
+    ((f64::from(x) * FULL).round().clamp(-FULL, FULL - 1.0) / FULL) as f32
 }
