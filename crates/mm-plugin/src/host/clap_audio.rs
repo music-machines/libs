@@ -9,8 +9,9 @@ use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::process::{clap_process, CLAP_PROCESS_ERROR};
 
 use crate::shm;
-use crate::types::{Bar, Transport};
+use crate::types::Transport;
 
+use super::audio::bar_of;
 use super::backend::Processor;
 use super::clap::Clap;
 
@@ -64,14 +65,7 @@ fn transport_event(time: u32, at: Transport) -> clap_event_transport {
     if at.playing {
         flags |= CLAP_TRANSPORT_IS_PLAYING;
     }
-    // Bars of this signature, counted from the one given or the song's start.
-    let bar = f64::from(at.numerator.max(1)) * 4.0 / f64::from(at.denominator.max(1));
-    let from = at.bar.unwrap_or(Bar {
-        number: 0,
-        start: 0.0,
-    });
-    let bars = ((at.beats - from.start) / bar).floor();
-    let (number, start) = (f64::from(from.number) + bars, from.start + bars * bar);
+    let (number, start) = bar_of(&at);
     clap_event_transport {
         header: header::<clap_event_transport>(time, CLAP_EVENT_TRANSPORT),
         flags,
@@ -84,7 +78,7 @@ fn transport_event(time: u32, at: Transport) -> clap_event_transport {
         loop_start_seconds: 0,
         loop_end_seconds: 0,
         bar_start: beats(start),
-        bar_number: number as i32,
+        bar_number: number,
         tsig_num: u16::from(at.numerator),
         tsig_denom: u16::from(at.denominator),
     }
@@ -368,6 +362,7 @@ unsafe extern "C" fn events_push(
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+    use crate::types::Bar;
 
     fn told(beats: f64, bar: Option<Bar>) -> (i32, f64) {
         let event = transport_event(

@@ -1,4 +1,5 @@
-//! A CLAP file with five plugins (and an LV2 bundle, see [`lv2_bundle`]), for headless tests of plugin hosting.
+//! A CLAP file with five plugins (and an LV2 bundle, see [`lv2_bundle`], and a
+//! VST3 one, see [`vst3_bundle`]), for headless tests of plugin hosting.
 //!
 //! - [`GAIN_ID`]: a gain effect whose state is its gain. Setting the `Fault`
 //!   parameter makes it crash or hang.
@@ -18,6 +19,8 @@
 mod lv2;
 #[cfg(unix)]
 mod plugin;
+#[cfg(unix)]
+mod vst3;
 
 pub const GAIN_ID: &str = "org.music-machines.test.gain";
 pub const SINE_ID: &str = "org.music-machines.test.sine";
@@ -52,6 +55,19 @@ fn is_hashed(name: &str) -> bool {
         .and_then(|n| n.strip_prefix("mm_plugin_test-"))
         .and_then(|n| n.strip_suffix(std::env::consts::DLL_SUFFIX))
         .is_some_and(|hash| !hash.is_empty() && hash.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// Make a VST3 bundle folder `name` (ending `.vst3`) in `dir` holding the
+/// built plugin. As [`clap_file`], only for tests.
+pub fn vst3_bundle(dir: &std::path::Path, name: &str) -> std::io::Result<std::path::PathBuf> {
+    let bundle = dir.join(name);
+    let code = bundle
+        .join("Contents")
+        .join(format!("{}-linux", std::env::consts::ARCH));
+    std::fs::create_dir_all(&code)?;
+    let stem = name.strip_suffix(".vst3").unwrap_or(name);
+    clap_file(&code, &format!("{stem}.so"))?;
+    Ok(bundle)
 }
 
 /// Copy the built plugin into `dir` as `name`. Only for tests run by cargo from a
@@ -98,6 +114,24 @@ pub fn clap_file(dir: &std::path::Path, name: &str) -> std::io::Result<std::path
     std::fs::copy(built, &to)?;
     Ok(to)
 }
+
+/// Class ids of the VST3 plugins in [`vst3_bundle`]. The gain has a controller
+/// of its own that its processor sends a message to, and an output-gain
+/// parameter in `0..=1` for `0..=2`, a stepped `Fault` and a read-only `Heard`.
+pub const VST3_GAIN: &str = "6D6D0001746573740000000000000001";
+/// A sine instrument. Its `Volume` is moved by controller 7, and pitch bend
+/// moves a parameter that is not a setting.
+pub const VST3_SINE: &str = "6D6D0001746573740000000000000002";
+/// Delays by [`DELAY_FRAMES`] and reports that latency and tail.
+pub const VST3_DELAY: &str = "6D6D0001746573740000000000000003";
+/// Like [`LATE_ID`]: says what its latency is only once it is processing.
+pub const VST3_LATE: &str = "6D6D0001746573740000000000000004";
+/// Writes the transport into its output, as [`CLOCK_ID`] does.
+pub const VST3_CLOCK: &str = "6D6D0001746573740000000000000005";
+/// Adds its sidechain to its input.
+pub const VST3_KEY: &str = "6D6D0001746573740000000000000006";
+/// Like [`PORTS_ID`], with notes.
+pub const VST3_PORTS: &str = "6D6D0001746573740000000000000007";
 
 /// Ids of the LV2 plugins in [`lv2_bundle`]. Ports are named by symbol.
 pub const LV2_GAIN: &str = "urn:mm:test:gain";
