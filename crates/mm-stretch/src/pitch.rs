@@ -382,7 +382,12 @@ pub fn retune(
 
 /// One point in each period of `from..to`, placed so that each period lines up
 /// with the one before it.
-fn marks(mono: &[f32], from: usize, to: usize, period: &dyn Fn(usize) -> usize) -> Vec<usize> {
+pub(crate) fn marks(
+    mono: &[f32],
+    from: usize,
+    to: usize,
+    period: &dyn Fn(usize) -> usize,
+) -> Vec<usize> {
     let first = period(from);
     // Start on the largest peak of the first period.
     let Some(mut at) = (from..(from + first).min(to)).max_by(|&a, &b| mono[a].total_cmp(&mono[b]))
