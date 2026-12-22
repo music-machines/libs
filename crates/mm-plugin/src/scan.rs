@@ -49,9 +49,9 @@ pub fn find_plugin_files(dirs: &[PathBuf]) -> Vec<PathBuf> {
             let path = entry.path();
             let extension = |e: &str| path.extension().is_some_and(|x| x == e);
             if path.is_dir() {
-                if extension("lv2") && path.join("manifest.ttl").is_file() {
-                    out.push(path);
-                } else if extension("vst3") && path.join("Contents").is_dir() {
+                let bundle = (extension("lv2") && path.join("manifest.ttl").is_file())
+                    || (extension("vst3") && path.join("Contents").is_dir());
+                if bundle {
                     out.push(path);
                 } else if depth > 0 {
                     walk(&path, depth - 1, out);
@@ -101,12 +101,17 @@ pub fn scan_file(
         }
         std::thread::sleep(Duration::from_millis(5));
     };
-    if !status.success() {
-        bail!("scanning failed: {status}");
-    }
     let out = reader
         .join()
         .map_err(|_| anyhow::anyhow!("reading the scan result failed"))??;
+    if !status.success() {
+        // A scan that failed, rather than crashed, says why.
+        let why = String::from_utf8_lossy(&out[..out.len().min(2000)]);
+        match why.trim() {
+            "" => bail!("scanning failed: {status}"),
+            why => bail!("{why}"),
+        }
+    }
     serde_json::from_slice(&out).context("unreadable scan result")
 }
 

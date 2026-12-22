@@ -2,6 +2,8 @@
 //! into a bundle folder.
 
 #![allow(non_snake_case, clippy::missing_safety_doc)]
+// The generated constants' integer types differ between platforms.
+#![allow(clippy::unnecessary_cast)]
 
 use std::cell::{Cell, RefCell};
 use std::ffi::{c_char, c_void};
@@ -371,6 +373,10 @@ impl IAudioProcessorTrait for Component {
     unsafe fn process(&self, data: *mut ProcessData) -> tresult {
         let data = &mut *data;
         let n = data.numSamples.max(0) as usize;
+        // As some real plugins do: nothing is read from an empty call.
+        if n == 0 {
+            return kResultOk;
+        }
         // Parameter changes: the last of each is enough for all but the
         // gain, which is applied on its frame.
         let mut steps: Vec<(usize, f64)> = Vec::new();
@@ -406,9 +412,6 @@ impl IAudioProcessorTrait for Component {
                     handler.restartComponent(RestartFlags_::kLatencyChanged as int32);
                 }
             }
-        }
-        if n == 0 {
-            return kResultOk;
         }
         let channel = |buses: *mut AudioBusBuffers, bus: usize, c: usize| -> &mut [f32] {
             let buffers = (*buses.add(bus)).__field0.channelBuffers32;

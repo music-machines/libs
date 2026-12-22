@@ -4,6 +4,9 @@
 //! VST3 parameters are normalised to `0..=1`. A continuous one is offered to the
 //! engine as that; a stepped one as the number of its step, `0..=stepCount`.
 
+// The generated constants' integer types differ between platforms.
+#![allow(clippy::unnecessary_cast)]
+
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void};
 use std::path::{Path, PathBuf};
@@ -721,7 +724,13 @@ impl Instance for Vst3 {
         if !component.is_empty() {
             // SAFETY: a live component and stream, on the main thread.
             let result = Self::restore(component, |s| unsafe { self.component.setState(s) });
-            if result != kResultOk && result != kNotImplemented {
+            // Some with nothing to keep refuse their own empty state: that is
+            // no loss if it is the state they are in.
+            if result != kResultOk
+                && result != kNotImplemented
+                // SAFETY: as above.
+                && self.state_of(|s| unsafe { self.component.getState(s) }).1 != component
+            {
                 bail!("the plugin rejected the saved state");
             }
         }

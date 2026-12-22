@@ -34,13 +34,13 @@ or npm. Current limits:
 | Play MIDI | [`mm-midi`](crates/mm-midi/README.md) | MIDI clips, tempo map, `.mid` files, sample-accurate scheduler |
 | | [`mm-synth`](crates/mm-synth/README.md) | Polyphonic subtractive synth, sampler and SoundFont (SF2) playback |
 | | [`mm-midi-input`](crates/mm-midi-input/README.md) | MIDI device input with arrival times, and a mock source |
-| Plugins | [`mm-plugin`](crates/mm-plugin/README.md) | CLAP hosting in a separate process, so a crash or hang only bypasses the plugin |
+| Plugins | [`mm-plugin`](crates/mm-plugin/README.md) | CLAP, LV2 and VST3 hosting in a separate process, so a crash or hang only bypasses the plugin |
 | Files | [`mm-media`](crates/mm-media/README.md) | Decoding, resampling, ffmpeg export, content-addressed asset store |
 | Devices | [`mm-engine`](crates/mm-engine/README.md) | Output through cpal, transport, graph replacement during playback, an always-running graph for live playing |
 | Connect a UI | [`mm-rpc`](crates/mm-rpc/README.md) | JSON-RPC server over stdio or a Unix socket |
 | Test | [`mm-testing`](crates/mm-testing) | Allocation counter for real-time code |
 | | [`mm-testdir`](crates/mm-testdir) | Temporary folders that are removed however a test ends |
-| | [`mm-plugin-test`](crates/mm-plugin-test) | A CLAP plugin with deliberate faults, for tests |
+| | [`mm-plugin-test`](crates/mm-plugin-test) | CLAP, LV2 and VST3 plugins with deliberate faults, for tests |
 
 `mm-core`, `mm-dsp`, `mm-graph`, `mm-playback`, `mm-midi`, `mm-midi-input` and
 `mm-synth` also build for `wasm32-unknown-unknown`.

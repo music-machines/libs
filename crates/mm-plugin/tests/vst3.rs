@@ -80,6 +80,12 @@ fn bundles_are_found_and_scanned() {
     assert_eq!(files, [broken.clone(), bundle.path.clone()]);
     let report = scan_files(&host(), &files, Duration::from_secs(5));
     assert_eq!(report.failures.len(), 1, "{:?}", report.failures);
+    // It says why, not only that it failed.
+    assert!(
+        report.failures[0].1.contains("no code for this machine"),
+        "{:?}",
+        report.failures
+    );
     let ids: Vec<_> = report.plugins.iter().map(|p| &p.descriptor.id).collect();
     assert_eq!(
         ids,
@@ -158,6 +164,8 @@ fn state_round_trips_into_a_second_instance() {
     let bundle = Bundle::new("state");
     let config = Config::offline(RATE, BLOCK);
     let first = bundle.load(VST3_GAIN, &config);
+    // With no audio running: the processor, whose state is saved, must still
+    // hear of it.
     set(&first, "Gain", 0.125);
     let state = first.save_state().unwrap();
     let second = bundle.load(VST3_GAIN, &config);

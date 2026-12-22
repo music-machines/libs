@@ -4,6 +4,8 @@
 
 // The traits' own argument names.
 #![allow(non_snake_case)]
+// The generated constants' integer types differ between platforms.
+#![allow(clippy::unnecessary_cast)]
 
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;

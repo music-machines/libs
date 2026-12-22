@@ -2,6 +2,8 @@
 
 // The traits' own argument names.
 #![allow(non_snake_case)]
+// The generated constants' integer types differ between platforms.
+#![allow(clippy::unnecessary_cast)]
 
 use std::sync::Arc;
 
@@ -15,6 +17,9 @@ use super::audio::bar_of;
 use super::backend::Processor;
 use super::vst3::{Vst3, CONTROLLERS};
 use super::vst3_com::{Changes, Events};
+
+/// Silence run to hand over parameter changes while no audio is flowing.
+const FLUSH_FRAMES: usize = 32;
 
 /// The buffers for one direction's buses.
 struct Buses {
@@ -176,13 +181,6 @@ impl Vst3Processor {
             outputEvents: self.sent.pointer.as_ptr(),
             processContext: &mut context,
         };
-        // With no samples there is no audio to point at.
-        if n == 0 {
-            data.numInputs = 0;
-            data.numOutputs = 0;
-            data.inputs = std::ptr::null_mut();
-            data.outputs = std::ptr::null_mut();
-        }
         // SAFETY: active and processing, on the audio thread; every pointer in
         // `data` is valid for `n` frames for the duration of the call.
         let result = unsafe { self.instance.processor.process(&mut data) };
@@ -350,8 +348,13 @@ impl Processor for Vst3Processor {
         }
     }
 
+    /// VST3 allows a call with no samples for this, but some plugins return
+    /// from one before reading the changes: a little silence reaches them all.
     fn flush(&mut self) {
-        self.call(0, None);
+        let n = FLUSH_FRAMES.min(self.max_block);
+        self.inputs.clear(n);
+        self.outputs.clear(n);
+        self.call(n, None);
     }
 }
 

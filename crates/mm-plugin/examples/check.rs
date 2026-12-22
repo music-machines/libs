@@ -1,4 +1,4 @@
-//! Check installed CLAP and LV2 plugins, with no audio device and no plugin window.
+//! Check installed CLAP, LV2 and VST3 plugins, with no audio device and no plugin window.
 //!
 //! Every plugin found is loaded, has some parameters set and read back, is
 //! played for a second (a chord for instruments, a tone for effects), has its

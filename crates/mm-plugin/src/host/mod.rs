@@ -108,12 +108,23 @@ fn exit_now() -> ! {
 fn scan(path: &Path) -> Result<()> {
     let (_, mut out) = take_stdio()?;
     IS_MAIN.set(true);
-    let found = if is_lv2(path) {
-        lv2_ttl::Bundle::open(path)?.descriptors()?
-    } else if is_vst3(path) {
-        vst3::Module::open(path)?.descriptors()
-    } else {
-        clap::Library::open(path)?.descriptors()
+    let found = (|| {
+        anyhow::Ok(if is_lv2(path) {
+            lv2_ttl::Bundle::open(path)?.descriptors()?
+        } else if is_vst3(path) {
+            vst3::Module::open(path)?.descriptors()
+        } else {
+            clap::Library::open(path)?.descriptors()
+        })
+    })();
+    let found = match found {
+        Ok(found) => found,
+        // Why, for the caller to show: a missing library is common.
+        Err(e) => {
+            out.write_all(format!("{e:#}").as_bytes())?;
+            out.flush()?;
+            return Err(e);
+        }
     };
     out.write_all(&serde_json::to_vec(&found)?)?;
     out.flush()?;

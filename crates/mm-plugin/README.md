@@ -1,8 +1,8 @@
 # mm-plugin
 
-Hosts [CLAP](https://cleveraudio.org) and [LV2](https://lv2plug.in) plugins in a
-separate process. The engine
-never loads plugin code: audio and events cross through shared memory, and if the
+Hosts [CLAP](https://cleveraudio.org), [LV2](https://lv2plug.in) and
+[VST3](https://steinbergmedia.github.io/vst3_dev_portal/) plugins in a separate
+process. The engine never loads plugin code: audio and events cross through shared memory, and if the
 plugin crashes or hangs, the engine keeps running and the plugin is bypassed.
 
 ```rust,no_run
@@ -35,13 +35,17 @@ Either build the `mm-plugin-host` binary (`--features host`), or enable the
 subcommand, then pass `HostCommand::new(current_exe).arg("that-subcommand")`.
 Without the feature the engine side pulls in no plugin-loading code.
 
-`scan_files` reads what each `.clap` file or `.lv2` bundle contains, one process
+`scan_files` reads what each `.clap` file or `.lv2` or `.vst3` bundle contains, one process
 each, so a plugin that crashes or hangs while loading is reported and skipped.
 `default_search_paths` covers `$CLAP_PATH`, `~/.clap`, `$LV2_PATH` or `~/.lv2`,
-and the system folders.
+`$VST3_PATH`, `~/.vst3`, and the system folders.
 
-`Plugin::load` takes the file or bundle and the plugin's id: a CLAP id or an LV2
-URI. Everything else is the same for both.
+`Plugin::load` takes the file or bundle and the plugin's id: a CLAP id, an LV2
+URI or a VST3 class id in hexadecimal. Everything else is the same for all three.
+
+VST3 parameters are normalised: a continuous one runs from 0 to 1, a stepped one
+counts its steps. MIDI controllers, channel pressure and pitch bend reach a VST3
+plugin as changes to the parameters it maps them to.
 
 To check installed plugins without an audio device or a window, run
 `just plugin-check` (or `just plugin-check path/to/folder`). Each one is loaded, has
