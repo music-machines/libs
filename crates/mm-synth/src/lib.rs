@@ -8,6 +8,7 @@
 
 mod drums;
 mod env;
+mod native;
 mod sampler;
 mod soundfont;
 mod synth;
@@ -15,6 +16,10 @@ mod voices;
 
 pub use drums::{DrumMachine, Pad};
 pub use env::{AdsrParams, EnvCoefs, Envelope};
+pub use native::{
+    factory_presets, ArpHint, FactoryPreset, NativeInstrument, NativeKind, ParamCurve, ParamSpec,
+    Patch, Prism, MAX_PARAMS,
+};
 pub use sampler::{Sampler, SamplerParams, Tail, Zone};
 pub use soundfont::{
     Preset, SoundFont, SoundFontError, SoundFontParams, SoundFontSynth, DRUM_BANK, DRUM_CHANNEL,

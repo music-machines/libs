@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::shm::{self, Channel, Shm};
-use crate::types::{Bar, PluginEvent, Transport};
+use crate::shm::{self, Channel, RawEvent, Shm};
+use crate::types::{Bar, PluginEvent, Transport, MAX_AUX_OUTPUTS};
 
 use super::backend::{Instance, Processor};
 use super::mark_audio_thread;
@@ -386,7 +386,34 @@ impl Runner {
         self.processor.output(&mut self.l[..n], &mut self.r[..n]);
         self.shm.write(Channel::OutL, start, &self.l[..n]);
         self.shm.write(Channel::OutR, start, &self.r[..n]);
+        for port in 0..self.processor.aux_outputs().min(MAX_AUX_OUTPUTS) {
+            self.processor
+                .aux_output(port, &mut self.l[..n], &mut self.r[..n]);
+            self.shm.write(Channel::Aux(port, 0), start, &self.l[..n]);
+            self.shm.write(Channel::Aux(port, 1), start, &self.r[..n]);
+        }
+        // Before `done` is published, so that the engine finds them.
+        let shm = &self.shm;
+        self.processor.midi_out(&mut |time, data| {
+            let frame = start + u64::from(time).min(n as u64 - 1);
+            shm.push_output(RawEvent::new(frame, PluginEvent::Midi(data)));
+        });
     }
+}
+
+/// The bar `at` is in: its number from 0, and where it starts in quarter notes.
+/// Bars of this signature are counted from the one given or the song's start.
+pub(super) fn bar_of(at: &Transport) -> (i32, f64) {
+    let bar = f64::from(at.numerator.max(1)) * 4.0 / f64::from(at.denominator.max(1));
+    let from = at.bar.unwrap_or(Bar {
+        number: 0,
+        start: 0.0,
+    });
+    let bars = ((at.beats - from.start) / bar).floor();
+    (
+        (f64::from(from.number) + bars) as i32,
+        from.start + bars * bar,
+    )
 }
 
 /// The song `frames` after `at`, if it is moving.

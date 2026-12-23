@@ -94,6 +94,31 @@ fn synth_never_allocates() {
 }
 
 #[test]
+fn prism_never_allocates() {
+    use mm_synth::{factory_presets, NativeInstrument, NativeKind, Prism};
+    let kind = NativeKind::Prism;
+    // Every preset, so every oscillator type, table, filter and mode runs.
+    for preset in factory_presets(kind) {
+        let patch = kind.patch(preset.values.iter().copied());
+        let mut s = Prism::new(&patch, SR);
+        drive(&mut s);
+        assert_eq!(
+            mm_testing::count_allocations(|| {
+                drive(&mut s);
+                s.set_tempo(93.0);
+                s.set_frame(12_345);
+                s.set_patch(&kind.defaults());
+                drive(&mut s);
+                s.set_patch(&patch);
+            }),
+            0,
+            "{}",
+            preset.name
+        );
+    }
+}
+
+#[test]
 fn sampler_never_allocates() {
     let l: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.05).sin()).collect();
     let clip = Arc::new(AudioClip {

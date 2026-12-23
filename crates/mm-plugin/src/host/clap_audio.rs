@@ -9,8 +9,9 @@ use clap_sys::fixedpoint::{CLAP_BEATTIME_FACTOR, CLAP_SECTIME_FACTOR};
 use clap_sys::process::{clap_process, CLAP_PROCESS_ERROR};
 
 use crate::shm;
-use crate::types::{Bar, Transport};
+use crate::types::Transport;
 
+use super::audio::bar_of;
 use super::backend::Processor;
 use super::clap::Clap;
 
@@ -64,14 +65,7 @@ fn transport_event(time: u32, at: Transport) -> clap_event_transport {
     if at.playing {
         flags |= CLAP_TRANSPORT_IS_PLAYING;
     }
-    // Bars of this signature, counted from the one given or the song's start.
-    let bar = f64::from(at.numerator.max(1)) * 4.0 / f64::from(at.denominator.max(1));
-    let from = at.bar.unwrap_or(Bar {
-        number: 0,
-        start: 0.0,
-    });
-    let bars = ((at.beats - from.start) / bar).floor();
-    let (number, start) = (f64::from(from.number) + bars, from.start + bars * bar);
+    let (number, start) = bar_of(&at);
     clap_event_transport {
         header: header::<clap_event_transport>(time, CLAP_EVENT_TRANSPORT),
         flags,
@@ -84,7 +78,7 @@ fn transport_event(time: u32, at: Transport) -> clap_event_transport {
         loop_start_seconds: 0,
         loop_end_seconds: 0,
         bar_start: beats(start),
-        bar_number: number as i32,
+        bar_number: number,
         tsig_num: u16::from(at.numerator),
         tsig_denom: u16::from(at.denominator),
     }
@@ -150,6 +144,8 @@ pub(super) struct ClapProcessor {
     inputs: Ports,
     outputs: Ports,
     events: Vec<Event>,
+    /// The MIDI the plugin sent in the last run.
+    sent: Vec<(u32, [u8; 3])>,
     steady_time: i64,
 }
 
@@ -159,6 +155,7 @@ impl ClapProcessor {
             inputs: Ports::new(&instance.inputs, max_block),
             outputs: Ports::new(&instance.outputs, max_block),
             events: Vec::with_capacity(shm::EVENT_CAPACITY),
+            sent: Vec::with_capacity(shm::EVENT_CAPACITY),
             steady_time: 0,
             instance,
             max_block,
@@ -251,7 +248,11 @@ impl Processor for ClapProcessor {
     fn run(&mut self, n: usize, carried: Option<Transport>) {
         self.outputs.clear(n);
         let input = input_events(&self.events);
-        let output = output_events();
+        self.sent.clear();
+        let output = clap_output_events {
+            ctx: (&mut self.sent as *mut Vec<(u32, [u8; 3])>).cast(),
+            try_push: Some(events_push),
+        };
         // What holds at this block's first frame: said for it, or carried over.
         // Later changes are among the events.
         let said = self.events.iter().find_map(|e| match e {
@@ -285,14 +286,20 @@ impl Processor for ClapProcessor {
     }
 
     fn output(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len();
-        l.fill(0.0);
-        if let Some(left) = self.outputs.channel(0, 0, n) {
-            l.copy_from_slice(left);
-        }
-        match self.outputs.channel(0, 1, n) {
-            Some(right) => r.copy_from_slice(right),
-            None => r.copy_from_slice(l),
+        stereo(&mut self.outputs, 0, l, r);
+    }
+
+    fn aux_outputs(&self) -> usize {
+        self.outputs.buffers.len().saturating_sub(1)
+    }
+
+    fn aux_output(&mut self, port: usize, l: &mut [f32], r: &mut [f32]) {
+        stereo(&mut self.outputs, port + 1, l, r);
+    }
+
+    fn midi_out(&mut self, f: &mut dyn FnMut(u32, [u8; 3])) {
+        for &(time, data) in &self.sent {
+            f(time, data);
         }
     }
 
@@ -304,6 +311,19 @@ impl Processor for ClapProcessor {
             // SAFETY: active plugin, audio thread, not processing.
             unsafe { flush(self.instance.raw(), &input, &output) };
         }
+    }
+}
+
+/// Read `port` as stereo.
+fn stereo(ports: &mut Ports, port: usize, l: &mut [f32], r: &mut [f32]) {
+    let n = l.len();
+    l.fill(0.0);
+    if let Some(left) = ports.channel(port, 0, n) {
+        l.copy_from_slice(left);
+    }
+    match ports.channel(port, 1, n) {
+        Some(right) => r.copy_from_slice(right),
+        None => r.copy_from_slice(l),
     }
 }
 
@@ -332,8 +352,8 @@ fn input_events(events: &Vec<Event>) -> clap_input_events {
     }
 }
 
-/// Events the plugin sends back are accepted and dropped: there is no plugin
-/// window, so parameters are read when asked for.
+/// Where events go unread: there is no plugin window, so parameters are read
+/// when asked for.
 fn output_events() -> clap_output_events {
     clap_output_events {
         ctx: std::ptr::null_mut(),
@@ -358,16 +378,54 @@ unsafe extern "C" fn events_get(
     }
 }
 
+/// Keeps the notes and MIDI, as channel messages; the rest is accepted and
+/// dropped.
 unsafe extern "C" fn events_push(
-    _: *const clap_output_events,
-    _: *const clap_event_header,
+    list: *const clap_output_events,
+    event: *const clap_event_header,
 ) -> bool {
+    // SAFETY: `ctx` is null or the vector given for this run, and the header
+    // says what the event is.
+    unsafe {
+        let Some(sent) = (*list).ctx.cast::<Vec<(u32, [u8; 3])>>().as_mut() else {
+            return true;
+        };
+        let Some(header) = event.as_ref() else {
+            return false;
+        };
+        if header.space_id != CLAP_CORE_EVENT_SPACE_ID || sent.len() >= sent.capacity() {
+            return true;
+        }
+        match header.type_ {
+            CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF => {
+                let note = &*event.cast::<clap_event_note>();
+                if !(0..128).contains(&note.key) {
+                    return true;
+                }
+                let channel = note.channel.max(0) as u8 & 15;
+                let on = header.type_ == CLAP_EVENT_NOTE_ON;
+                let velocity = (note.velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+                // A note on of velocity 0 would be a note off in MIDI.
+                let (status, velocity) = match on {
+                    true => (0x90, velocity.max(1)),
+                    false => (0x80, velocity),
+                };
+                sent.push((header.time, [status | channel, note.key as u8, velocity]));
+            }
+            CLAP_EVENT_MIDI => {
+                let midi = &*event.cast::<clap_event_midi>();
+                sent.push((header.time, midi.data));
+            }
+            _ => {}
+        }
+    }
     true
 }
 
 #[cfg(test)]
 mod transport_tests {
     use super::*;
+    use crate::types::Bar;
 
     fn told(beats: f64, bar: Option<Bar>) -> (i32, f64) {
         let event = transport_event(

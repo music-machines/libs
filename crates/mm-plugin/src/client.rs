@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::shm::{self, Channel, RawEvent, Shm};
-use crate::types::{ParamInfo, PluginEvent, PluginInfo, Status, Transport};
+use crate::types::{ParamInfo, PluginEvent, PluginInfo, Status, Transport, MAX_AUX_OUTPUTS};
 use crate::wire::{read_frame, write_frame, Request, Response};
 
 /// Longest plugin latency we delay the dry signal by.
@@ -107,6 +107,10 @@ const STOPPED: u8 = 3;
 struct AudioState {
     /// Frames processed so far.
     pos: u64,
+    /// Frames of the latest block, for the taps of its other outputs.
+    last: usize,
+    /// Whether the plugin's output was used for the latest block.
+    heard: bool,
     /// Ring of the input, for the dry signal.
     dry_l: Vec<f32>,
     dry_r: Vec<f32>,
@@ -234,7 +238,8 @@ impl Shared {
             self.late_blocks.fetch_add(1, Ordering::Relaxed);
         }
 
-        if ready && !self.bypass.load(Ordering::Relaxed) {
+        state.heard = ready && !self.bypass.load(Ordering::Relaxed);
+        if state.heard {
             out_l[..silent].fill(0.0);
             out_r[..silent].fill(0.0);
             if silent < n {
@@ -336,11 +341,74 @@ impl PluginProcessor {
                 );
                 at = end;
             }
+            state.last = n;
         });
         if ran.is_none() {
             out_l.copy_from_slice(in_l);
             out_r.copy_from_slice(in_r);
         }
+    }
+
+    /// Output port `port` after the main one (an index into
+    /// [`PluginInfo::aux_outputs`]) for the latest `out_l.len()` frames given
+    /// to [`Self::process`], however many calls that took. Silent for frames
+    /// the plugin has not answered, and while it is bypassed. Real-time safe;
+    /// call it after processing, from the same thread.
+    pub fn read_output(&self, port: usize, out_l: &mut [f32], out_r: &mut [f32]) {
+        out_l.fill(0.0);
+        out_r.fill(0.0);
+        let shared = &*self.shared;
+        if port >= MAX_AUX_OUTPUTS || shared.bypass.load(Ordering::Relaxed) {
+            return;
+        }
+        let n = out_l.len().min(out_r.len());
+        shared.with_state(|state| {
+            if shared.status() != Status::Running {
+                return;
+            }
+            // Output frame `k` answers input frame `k`, `pipeline` later.
+            let pipeline = shared.pipeline as u64;
+            let end = state.pos.saturating_sub(pipeline);
+            let from = state.pos.saturating_sub(pipeline + n as u64);
+            let silent = n - (end - from) as usize;
+            let done = shared.shm.header().done.load(Ordering::Acquire);
+            let have = done.min(end).saturating_sub(from) as usize;
+            let shm = &shared.shm;
+            shm.read(
+                Channel::Aux(port, 0),
+                from,
+                &mut out_l[silent..silent + have],
+            );
+            shm.read(
+                Channel::Aux(port, 1),
+                from,
+                &mut out_r[silent..silent + have],
+            );
+        });
+    }
+
+    /// Hand `f` the MIDI the plugin has sent for the latest block given to
+    /// [`Self::process`], each with its frame in that block's output. What
+    /// arrives late is given at frame 0 of the next call, so that no note is
+    /// left on. Real-time safe; call it after processing, from the same thread.
+    pub fn take_midi(&self, mut f: impl FnMut(usize, [u8; 3])) {
+        let shared = &*self.shared;
+        shared.with_state(|state| {
+            let pipeline = shared.pipeline as u64;
+            let start = state.pos.saturating_sub(state.last as u64);
+            while let Some(raw) = shared.shm.pop_output(state.pos.saturating_sub(pipeline)) {
+                if let Some(PluginEvent::Midi(data)) = raw.event() {
+                    let at = (raw.frame + pipeline).saturating_sub(start);
+                    f((at as usize).min(state.last.saturating_sub(1)), data);
+                }
+            }
+        });
+    }
+
+    /// Whether the latest block came from the plugin rather than standing in
+    /// for it. False once it has crashed or hung, or is bypassed or late.
+    pub fn heard(&self) -> bool {
+        self.shared.with_state(|state| state.heard) == Some(true)
     }
 
     /// Queue an event `offset` frames after the start of the next block. Events
@@ -571,6 +639,8 @@ impl Plugin {
             busy: AtomicBool::new(false),
             state: UnsafeCell::new(AudioState {
                 pos: 0,
+                last: 0,
+                heard: false,
                 dry_l: vec![0.0; dry],
                 dry_r: vec![0.0; dry],
             }),

@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::types::{ParamInfo, PluginInfo};
+use crate::types::{OutputPort, ParamInfo, PluginInfo, MAX_AUX_OUTPUTS};
 
 use super::backend::{Instance, Processor};
 use super::lv2_abi::*;
@@ -124,7 +124,10 @@ pub(super) struct Layout {
     pub inputs: Vec<u32>,
     pub outputs: Vec<u32>,
     pub sidechain: Vec<u32>,
+    /// The other audio outputs, in pairs (or a last one alone).
+    pub aux: Vec<Vec<u32>>,
     pub midi_in: Option<u32>,
+    pub midi_out: Option<u32>,
     pub position_in: Option<u32>,
 }
 
@@ -632,9 +635,25 @@ impl Lv2 {
             };
             nodes.iter().map(|(_, p)| p).find(|p| usable(p))
         };
+        let outputs = main_ports(g, &nodes, false);
+        let aux: Vec<Vec<u32>> = nodes
+            .iter()
+            .filter(|(_, p)| p.kind == Kind::Audio && !p.input && !outputs.contains(&p.index))
+            .map(|(_, p)| p.index)
+            .collect::<Vec<_>>()
+            .chunks(2)
+            .take(MAX_AUX_OUTPUTS)
+            .map(<[u32]>::to_vec)
+            .collect();
         let layout = Layout {
+            midi_out: nodes
+                .iter()
+                .map(|(_, p)| p)
+                .find(|p| p.kind == Kind::Events && !p.input && p.midi)
+                .map(|p| p.index),
+            aux,
             inputs: main_ports(g, &nodes, true),
-            outputs: main_ports(g, &nodes, false),
+            outputs,
             sidechain: nodes
                 .iter()
                 .filter(|(_, p)| p.kind == Kind::Audio && p.input && p.sidechain)
@@ -716,6 +735,18 @@ impl Lv2 {
             audio_outputs: layout.outputs.len() as u32,
             sidechain_inputs: layout.sidechain.len() as u32,
             note_input: layout.midi_in.is_some(),
+            note_output: layout.midi_out.is_some(),
+            aux_outputs: layout
+                .aux
+                .iter()
+                .map(|pair| OutputPort {
+                    name: ports
+                        .get(pair[0] as usize)
+                        .map(|p| p.name.clone())
+                        .unwrap_or_default(),
+                    channels: pair.len() as u32,
+                })
+                .collect(),
             latency: 0,
             tail: 0,
             has_state: true,

@@ -235,7 +235,10 @@ impl Bundle {
             .filter(|c| *c != "Plugin")
             .map(|c| c.trim_end_matches("Plugin").to_ascii_lowercase())
             .collect();
-        if !features.iter().any(|f| f == "instrument") {
+        // CLAP's names, which `PluginDescriptor` asks after.
+        if features.iter().any(|f| f == "midi") {
+            features.push("note-effect".into());
+        } else if !features.iter().any(|f| f == "instrument") {
             features.push("audio-effect".into());
         }
         let doap = |p: &str| format!("{DOAP}{p}");

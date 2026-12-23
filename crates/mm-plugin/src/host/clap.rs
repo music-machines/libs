@@ -32,7 +32,7 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
-use crate::types::{ParamInfo, PluginDescriptor, PluginInfo};
+use crate::types::{OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
 
 use super::backend::{Instance, Processor};
 use super::clap_audio::ClapProcessor;
@@ -230,6 +230,8 @@ impl Clap {
         let inputs = audio_ports(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), true)?;
         let outputs = audio_ports(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), false)?;
         let notes = note_dialects(plugin, extension(CLAP_EXT_NOTE_PORTS).cast());
+        let note_output = note_outputs(plugin, extension(CLAP_EXT_NOTE_PORTS).cast());
+        let aux_outputs = port_names(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), &outputs);
 
         let mut instance = Self {
             plugin,
@@ -245,6 +247,8 @@ impl Clap {
                 audio_outputs: outputs.first().copied().unwrap_or(0),
                 sidechain_inputs: inputs.get(1).copied().unwrap_or(0),
                 note_input: notes.clap || notes.midi,
+                note_output,
+                aux_outputs,
                 latency: 0,
                 tail: 0,
                 has_state: !state.is_null(),
@@ -465,6 +469,48 @@ fn audio_ports(
             Ok(info.channel_count)
         })
         .collect()
+}
+
+/// The output ports after the main one, named.
+fn port_names(
+    plugin: *const clap_plugin,
+    ext: *const clap_plugin_audio_ports,
+    outputs: &[u32],
+) -> Vec<OutputPort> {
+    // SAFETY: null or the plugin's extension.
+    let get = unsafe { ext.as_ref() }.and_then(|e| e.get);
+    outputs
+        .iter()
+        .enumerate()
+        .skip(1)
+        .take(MAX_AUX_OUTPUTS)
+        .map(|(index, &channels)| {
+            // SAFETY: an all-zero `clap_audio_port_info` is valid.
+            let mut info: clap_audio_port_info = unsafe { std::mem::zeroed() };
+            // SAFETY: `index` was described before.
+            let told =
+                get.is_some_and(|get| unsafe { get(plugin, index as u32, false, &mut info) });
+            let name = if told {
+                array_text(&info.name)
+            } else {
+                String::new()
+            };
+            OutputPort {
+                name: match name.is_empty() {
+                    true => format!("Output {}", index + 1),
+                    false => name,
+                },
+                channels,
+            }
+        })
+        .collect()
+}
+
+fn note_outputs(plugin: *const clap_plugin, ext: *const clap_plugin_note_ports) -> bool {
+    // SAFETY: null or the plugin's extension, on the main thread.
+    unsafe { ext.as_ref() }
+        .and_then(|e| e.count)
+        .is_some_and(|count| unsafe { count(plugin, false) } > 0)
 }
 
 fn note_dialects(plugin: *const clap_plugin, ext: *const clap_plugin_note_ports) -> Dialects {

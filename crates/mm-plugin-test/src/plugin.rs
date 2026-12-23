@@ -19,7 +19,8 @@ use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
 use crate::{
-    DELAY_FRAMES, MAX_DELAY_FRAMES, PARAM_DELAY, PARAM_DIVIDE, PARAM_FAULT, PARAM_GAIN, PORT_COUNT,
+    DELAY_FRAMES, MAX_DELAY_FRAMES, MULTI_PORTS, PARAM_DELAY, PARAM_DIVIDE, PARAM_FAULT,
+    PARAM_GAIN, PORT_COUNT, TRANSPOSE,
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -31,12 +32,15 @@ enum Kind {
     Ports,
     Clock,
     Sidechain,
+    Multi,
+    Transpose,
 }
 
 struct Features([*const c_char; 2]);
 // SAFETY: immutable pointers to static strings.
 unsafe impl Sync for Features {}
 
+static NOTE_EFFECT: Features = Features([c"note-effect".as_ptr(), std::ptr::null()]);
 static EFFECT: Features = Features([c"audio-effect".as_ptr(), std::ptr::null()]);
 static INSTRUMENT: Features = Features([c"instrument".as_ptr(), std::ptr::null()]);
 
@@ -59,7 +63,7 @@ const fn descriptor(
     }
 }
 
-static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 7] = [
+static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 9] = [
     (
         Kind::Gain,
         descriptor(c"org.music-machines.test.gain", c"Test Gain", &EFFECT),
@@ -90,6 +94,18 @@ static DESCRIPTORS: [(Kind, clap_plugin_descriptor); 7] = [
             c"org.music-machines.test.sidechain",
             c"Test Sidechain",
             &EFFECT,
+        ),
+    ),
+    (
+        Kind::Multi,
+        descriptor(c"org.music-machines.test.multi", c"Test Multi", &INSTRUMENT),
+    ),
+    (
+        Kind::Transpose,
+        descriptor(
+            c"org.music-machines.test.transpose",
+            c"Test Transpose",
+            &NOTE_EFFECT,
         ),
     ),
 ];
@@ -248,6 +264,21 @@ fn apply(s: &mut State, event: *const clap_event_header) {
     }
 }
 
+/// Send a note on or off [`TRANSPOSE`] keys up.
+unsafe fn transpose(event: *const clap_event_header, out: *const clap_output_events) {
+    // SAFETY: the host's event and list.
+    unsafe {
+        if !matches!((*event).type_, CLAP_EVENT_NOTE_ON | CLAP_EVENT_NOTE_OFF) {
+            return;
+        }
+        let mut note = *event.cast::<clap_event_note>();
+        note.key = (note.key + i16::from(TRANSPOSE)).min(127);
+        if let Some(push) = (*out).try_push {
+            push(out, &note.header);
+        }
+    }
+}
+
 unsafe extern "C" fn process(
     plugin: *const clap_plugin,
     process: *const clap_process,
@@ -260,6 +291,33 @@ unsafe extern "C" fn process(
         let events = &*p.in_events;
         let count = events.size.map_or(0, |f| f(p.in_events));
         let event = |i| events.get.map_or(std::ptr::null(), |f| f(p.in_events, i));
+        if s.kind == Kind::Transpose {
+            for i in 0..count {
+                transpose(event(i), p.out_events);
+            }
+            return CLAP_PROCESS_CONTINUE;
+        }
+        if s.kind == Kind::Multi {
+            let mut next = 0;
+            for i in 0..n {
+                while next < count && (*event(next)).time as usize <= i {
+                    apply(s, event(next));
+                    next += 1;
+                }
+                let mut ports = [0.0; MULTI_PORTS as usize];
+                for (key, v) in s.voices.iter().enumerate().filter(|(_, v)| v.on) {
+                    // The sine's amplitude is a quarter of the velocity.
+                    ports[key % MULTI_PORTS as usize] += v.amp * 4.0;
+                }
+                for (port, value) in ports.iter().enumerate() {
+                    let buffer = &*p.audio_outputs.add(port);
+                    for c in 0..2 {
+                        *(*buffer.data32.add(c)).add(i) = *value;
+                    }
+                }
+            }
+            return CLAP_PROCESS_CONTINUE;
+        }
         let out = &*p.audio_outputs;
         let channel = |c: usize| std::slice::from_raw_parts_mut(*out.data32.add(c), n);
         let (left, right) = (channel(0), channel(1));
@@ -350,6 +408,8 @@ unsafe extern "C" fn process(
 unsafe extern "C" fn audio_port_count(plugin: *const clap_plugin, input: bool) -> u32 {
     // SAFETY: a plugin from `create`.
     match (unsafe { state(plugin) }.kind, input) {
+        (Kind::Transpose, _) | (Kind::Multi, true) => 0,
+        (Kind::Multi, false) => MULTI_PORTS,
         (Kind::Sine, true) => 0,
         (Kind::Ports, false) => PORT_COUNT,
         (Kind::Sidechain, true) => 2,
@@ -375,13 +435,18 @@ unsafe extern "C" fn audio_port_get(
         info.channel_count = 2;
         info.port_type = CLAP_PORT_STEREO.as_ptr();
         info.in_place_pair = CLAP_INVALID_ID;
+        copy_name(&mut info.name, &format!("Out {}", index + 1));
     }
     true
 }
 
 unsafe extern "C" fn note_port_count(plugin: *const clap_plugin, input: bool) -> u32 {
     // SAFETY: a plugin from `create`.
-    u32::from(input && unsafe { state(plugin) }.kind == Kind::Sine)
+    u32::from(match unsafe { state(plugin) }.kind {
+        Kind::Sine | Kind::Multi => input,
+        Kind::Transpose => true,
+        _ => false,
+    })
 }
 
 unsafe extern "C" fn note_port_get(
@@ -412,7 +477,12 @@ unsafe extern "C" fn param_count(plugin: *const clap_plugin) -> u32 {
         Kind::Gain => 3,
         Kind::Sine => 1,
         Kind::Late => 1,
-        Kind::Delay | Kind::Ports | Kind::Clock | Kind::Sidechain => 0,
+        Kind::Delay
+        | Kind::Ports
+        | Kind::Clock
+        | Kind::Sidechain
+        | Kind::Multi
+        | Kind::Transpose => 0,
     }
 }
 

@@ -17,3 +17,4 @@ crate-type = ["cdylib", "rlib"]
 [target.'cfg(unix)'.dependencies]
 clap-sys = "0.6"
 libc = "0.2"
+vst3 = "0.3"

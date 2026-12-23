@@ -1,8 +1,8 @@
 # mm-plugin
 
-Hosts [CLAP](https://cleveraudio.org) and [LV2](https://lv2plug.in) plugins in a
-separate process. The engine
-never loads plugin code: audio and events cross through shared memory, and if the
+Hosts [CLAP](https://cleveraudio.org), [LV2](https://lv2plug.in) and
+[VST3](https://steinbergmedia.github.io/vst3_dev_portal/) plugins in a separate
+process. The engine never loads plugin code: audio and events cross through shared memory, and if the
 plugin crashes or hangs, the engine keeps running and the plugin is bypassed.
 
 ```rust,no_run
@@ -35,18 +35,32 @@ Either build the `mm-plugin-host` binary (`--features host`), or enable the
 subcommand, then pass `HostCommand::new(current_exe).arg("that-subcommand")`.
 Without the feature the engine side pulls in no plugin-loading code.
 
-`scan_files` reads what each `.clap` file or `.lv2` bundle contains, one process
+`scan_files` reads what each `.clap` file or `.lv2` or `.vst3` bundle contains, one process
 each, so a plugin that crashes or hangs while loading is reported and skipped.
 `default_search_paths` covers `$CLAP_PATH`, `~/.clap`, `$LV2_PATH` or `~/.lv2`,
-and the system folders.
+`$VST3_PATH`, `~/.vst3`, and the system folders.
 
-`Plugin::load` takes the file or bundle and the plugin's id: a CLAP id or an LV2
-URI. Everything else is the same for both.
+`Plugin::load` takes the file or bundle and the plugin's id: a CLAP id, an LV2
+URI or a VST3 class id in hexadecimal. Everything else is the same for all three.
+
+VST3 parameters are normalised: a continuous one runs from 0 to 1, a stepped one
+counts its steps. MIDI controllers, channel pressure and pitch bend reach a VST3
+plugin as changes to the parameters it maps them to.
 
 To check installed plugins without an audio device or a window, run
 `just plugin-check` (or `just plugin-check path/to/folder`). Each one is loaded, has
 parameters set and read back, is played, and has its state restored into a second
 instance; `--only TEXT` narrows it by name or id.
+
+## Extra outputs and MIDI out
+
+`PluginInfo::aux_outputs` names each output port after the main one, up to
+`MAX_AUX_OUTPUTS`. After `PluginProcessor::process`, `read_output` gives one of
+them for the same frames, on the same delay as the main output.
+`PluginInfo::note_output` says the plugin sends MIDI, which `take_midi` hands
+over with each message's frame: a CLAP note port or MIDI events, an LV2 atom
+output that takes MIDI, or a VST3 event bus. A plugin with notes in and out and
+no audio at all is loaded like any other.
 
 ## Latency and tail
 
@@ -123,9 +137,12 @@ loads the plugin.
   time you ask for `params`.
 - No loop points or recording state in the transport, and no modulation or note
   expression.
-- Audio is stereo, on each plugin's first port: a mono port gets the average,
-  a CLAP plugin's second input port is its sidechain, and further ports get
-  silence or are ignored.
+- Audio is stereo on each port: a mono input gets the average. A CLAP plugin's
+  second input port is its sidechain and further inputs get silence. LV2 has no
+  output ports to speak of, so audio outputs after the first two are paired in
+  order.
+- Only notes and plain MIDI messages come out: no SysEx, note expression or
+  parameter changes.
 - The host asks for `SCHED_FIFO` and carries on without it if refused, which can
   show up as late blocks on a busy system. See `PluginProcessor::late_blocks`.
 - Restarts are at most one every 50 ms.
