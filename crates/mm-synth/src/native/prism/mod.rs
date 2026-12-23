@@ -665,7 +665,9 @@ impl Instrument for Prism {
                     }
                 }
             },
-            MidiMessage::ProgramChange { .. } => {}
+            MidiMessage::ProgramChange { .. }
+            | MidiMessage::ChannelPressure { .. }
+            | MidiMessage::PolyPressure { .. } => {}
         }
     }
 
