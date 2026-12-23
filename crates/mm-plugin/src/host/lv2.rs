@@ -750,6 +750,7 @@ impl Lv2 {
             latency: 0,
             tail: 0,
             has_state: true,
+            gui: false,
         };
         let instance = Self {
             descriptor,

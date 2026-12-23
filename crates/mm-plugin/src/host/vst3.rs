@@ -18,11 +18,12 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
 
-use crate::types::{OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
+use crate::types::{GuiSize, OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
 
-use super::backend::{Instance, Processor};
+use super::backend::{GuiEvents, Instance, Processor};
 use super::vst3_audio::Vst3Processor;
 use super::vst3_com::{read_string128, Handler, Host, Stream};
+use super::vst3_gui::{self, View};
 
 /// Multi-output samplers and mixers have dozens of buses.
 const MAX_BUSES: i32 = 128;
@@ -285,6 +286,7 @@ pub(crate) struct Vst3 {
     /// Normalised values the audio thread has changed, for the controller.
     pub(super) echoed: Mutex<HashMap<ParamID, f64>>,
     timing_changed: AtomicBool,
+    view: Mutex<Option<View>>,
     _module: Module,
 }
 
@@ -368,9 +370,12 @@ impl Vst3 {
                     latency: 0,
                     tail: 0,
                     has_state: true,
+                    // Only making a view would tell, and that needs a display.
+                    gui: controller.is_some(),
                 },
                 echoed: Mutex::default(),
                 timing_changed: AtomicBool::new(false),
+                view: Mutex::default(),
                 component,
                 processor,
                 controller,
@@ -809,6 +814,51 @@ impl Instance for Vst3 {
         self.timing_changed.swap(false, Ordering::AcqRel)
     }
 
+    fn gui_open(&self, parent: u64) -> Result<GuiSize> {
+        let controller = self
+            .controller
+            .as_ref()
+            .context("this plugin has no window")?;
+        self.catch_up();
+        let (view, size) = View::open(controller, parent)?;
+        *lock(&self.view) = Some(view);
+        Ok(size)
+    }
+
+    fn gui_resize(&self, width: u32, height: u32) -> Result<GuiSize> {
+        match lock(&self.view).as_ref() {
+            Some(view) => view.resize(width, height),
+            None => bail!("the plugin's window is not open"),
+        }
+    }
+
+    fn gui_close(&self) {
+        let view = lock(&self.view).take();
+        drop(view);
+    }
+
+    fn gui_idle(&self) {
+        // An open view shows what automation is doing.
+        if lock(&self.view).is_some() {
+            self.catch_up();
+        }
+        vst3_gui::idle();
+    }
+
+    fn gui_events(&self) -> GuiEvents {
+        let params = self
+            .handler
+            .take_edits()
+            .into_iter()
+            .filter_map(|(id, value)| Some((id, self.params.get(&id)?.value(value))))
+            .collect();
+        GuiEvents {
+            resize: vst3_gui::take_resize(),
+            params,
+            ..GuiEvents::default()
+        }
+    }
+
     fn processor(self: Arc<Self>, max_block: usize, _: f64) -> Box<dyn Processor> {
         Box::new(Vst3Processor::new(self, max_block))
     }
@@ -818,6 +868,7 @@ impl Drop for Vst3 {
     fn drop(&mut self) {
         // The host process leaves without running destructors; this is for a
         // load that fails part of the way.
+        self.gui_close();
         // SAFETY: undoing `load`, on the thread that did it.
         unsafe {
             self.component.setActive(0);

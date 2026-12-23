@@ -800,6 +800,7 @@ impl IConnectionPointTrait for Processor {
 struct Controller {
     params: Vec<Param>,
     values: Vec<Value>,
+    handler: RefCell<Option<ComPtr<IComponentHandler>>>,
 }
 
 impl Controller {
@@ -808,6 +809,7 @@ impl Controller {
         Self {
             values: params.iter().map(|p| Value::new(p.default)).collect(),
             params,
+            handler: RefCell::default(),
         }
     }
 }
@@ -890,12 +892,13 @@ impl IEditControllerTrait for Controller {
         kResultOk
     }
 
-    unsafe fn setComponentHandler(&self, _: *mut IComponentHandler) -> tresult {
+    unsafe fn setComponentHandler(&self, handler: *mut IComponentHandler) -> tresult {
+        *self.handler.borrow_mut() = ComRef::from_raw(handler).map(|h| h.to_com_ptr());
         kResultOk
     }
 
     unsafe fn createView(&self, _: FIDString) -> *mut IPlugView {
-        std::ptr::null_mut()
+        crate::vst3_view::create(self.handler.borrow().clone())
     }
 }
 

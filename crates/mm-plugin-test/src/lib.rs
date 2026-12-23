@@ -16,11 +16,13 @@
 //! loaded. [`clap_file`] puts a copy where a test can load it.
 
 #[cfg(unix)]
-mod lv2;
+mod gui;
 #[cfg(unix)]
+mod lv2;
 mod plugin;
 #[cfg(unix)]
 mod vst3;
+mod vst3_view;
 
 pub const GAIN_ID: &str = "org.music-machines.test.gain";
 pub const SINE_ID: &str = "org.music-machines.test.sine";
@@ -35,6 +37,16 @@ pub const MULTI_PORTS: u32 = 4;
 /// the frame it went in.
 pub const TRANSPOSE_ID: &str = "org.music-machines.test.transpose";
 pub const TRANSPOSE: u8 = 12;
+/// The test windows open at this size.
+pub const GUI_SIZE: (u32, u32) = (300, 200);
+/// Once shown, the CLAP gain plugin's window turns its gain down to
+/// [`GUI_GAIN`] and asks to be this wide, plus `parent % 100`.
+pub const GUI_WIDTH: u32 = 400;
+pub const GUI_GAIN: f64 = 0.25;
+/// A parent the CLAP test window cannot be put into.
+pub const GUI_REFUSED_PARENT: u64 = 0xdead;
+/// A parent whose window closes itself soon after.
+pub const GUI_CLOSING_PARENT: u64 = 0xc105ed;
 /// Writes the transport it is given into its output: the tempo over 1000 on the
 /// left, negative while stopped, and the song position in quarter notes over
 /// 1000 on the right. Silent without one.

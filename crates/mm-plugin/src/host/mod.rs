@@ -8,13 +8,16 @@ mod audio;
 mod backend;
 mod clap;
 mod clap_audio;
+mod clap_gui;
 mod lv2;
 mod lv2_abi;
 mod lv2_audio;
 mod lv2_ttl;
+mod runloop;
 mod vst3;
 mod vst3_audio;
 mod vst3_com;
+mod vst3_gui;
 
 use std::cell::Cell;
 use std::ffi::OsString;
@@ -31,6 +34,7 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::shm::Shm;
+use crate::types::GuiState;
 use crate::wire::{read_frame, write_frame, Request, Response};
 
 use audio::AudioHandle;
@@ -58,11 +62,14 @@ fn is_vst3(path: &Path) -> bool {
 /// Run the host with `args`, not including the program name: `serve`, or
 /// `scan <file.clap, bundle.lv2 or bundle.vst3>`.
 pub fn run(args: impl IntoIterator<Item = OsString>) -> ExitCode {
-    // This process shows no windows. Some plugins start a Qt application as
-    // they load, which aborts without a display unless told to draw nowhere.
-    std::env::set_var("QT_QPA_PLATFORM", "offscreen");
     let mut args = args.into_iter();
     let mode = args.next();
+    // Some plugins start a Qt application as they load, which aborts without a
+    // display unless told to draw nowhere. Where there is an X11 display, their
+    // windows are to be embedded in the engine's, which takes X11.
+    let shows = mode.as_deref() == Some("serve".as_ref())
+        && std::env::var_os("DISPLAY").is_some_and(|d| !d.is_empty());
+    std::env::set_var("QT_QPA_PLATFORM", if shows { "xcb" } else { "offscreen" });
     let result = match (mode.as_deref().and_then(|m| m.to_str()), args.next()) {
         (Some("serve"), None) => serve(),
         (Some("scan"), Some(path)) => scan(Path::new(&path)),
@@ -136,6 +143,8 @@ struct Loaded {
     audio: AudioHandle,
     shm: Arc<Shm>,
     restarted: Instant,
+    /// The plugin's window, as the engine will be told of it.
+    gui: GuiState,
 }
 
 /// A plugin that asks to restart again and again is not restarted more often.
@@ -145,6 +154,7 @@ impl Loaded {
     /// Do what the plugin asked for: its callback, then a restart, then new
     /// latency and tail figures for the engine.
     fn attend(&mut self) -> Result<()> {
+        self.attend_gui()?;
         self.instance.run_main_thread_callback();
         if self.restarted.elapsed() >= RESTART_INTERVAL && self.instance.take_restart_request() {
             self.audio.while_stopped(|| self.instance.reactivate())?;
@@ -153,6 +163,29 @@ impl Loaded {
         }
         if self.instance.take_timing_change() {
             self.publish();
+        }
+        Ok(())
+    }
+
+    fn attend_gui(&mut self) -> Result<()> {
+        self.instance.gui_idle();
+        let events = self.instance.gui_events();
+        for (id, value) in events.params {
+            self.instance.param_set(id, value);
+            self.audio.set_param(id, value)?;
+        }
+        if events.flush {
+            self.audio.flush();
+        }
+        if events.resize.is_some() {
+            self.gui.resize = events.resize;
+        }
+        if events.closed && self.gui.open {
+            self.instance.gui_close();
+            self.gui = GuiState {
+                closed: true,
+                ..GuiState::default()
+            };
         }
         Ok(())
     }
@@ -268,6 +301,7 @@ fn handle(
             audio,
             shm,
             restarted: Instant::now(),
+            gui: GuiState::default(),
         });
         new.settle()?;
         info.latency = new.instance.latency();
@@ -301,5 +335,34 @@ fn handle(
             ok(Response::Ok)
         }
         Request::Latency => ok(Response::Latency(loaded.instance.latency())),
+        Request::GuiOpen { parent } => {
+            if loaded.gui.open {
+                bail!("the window is already open");
+            }
+            let size = loaded.instance.gui_open(parent)?;
+            loaded.gui = GuiState {
+                open: true,
+                ..GuiState::default()
+            };
+            ok(Response::Gui(size))
+        }
+        Request::GuiResize { width, height } => {
+            if !loaded.gui.open {
+                bail!("the window is not open");
+            }
+            ok(Response::Gui(loaded.instance.gui_resize(width, height)?))
+        }
+        Request::GuiClose => {
+            if std::mem::take(&mut loaded.gui).open {
+                loaded.instance.gui_close();
+            }
+            ok(Response::Ok)
+        }
+        Request::GuiPoll => {
+            let state = loaded.gui;
+            loaded.gui.resize = None;
+            loaded.gui.closed = false;
+            ok(Response::GuiState(state))
+        }
     }
 }

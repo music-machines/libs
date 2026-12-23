@@ -6,7 +6,7 @@ use std::io::{self, Read, Write};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 
-use crate::types::{ParamInfo, PluginInfo};
+use crate::types::{GuiSize, GuiState, ParamInfo, PluginInfo};
 
 const MAX_JSON: usize = 16 << 20;
 const MAX_BLOB: usize = 256 << 20;
@@ -32,6 +32,17 @@ pub(crate) enum Request {
     LoadState,
     Latency,
     Settle,
+    /// Put the plugin's window inside the X11 window `parent`.
+    GuiOpen {
+        parent: u64,
+    },
+    /// The parent has been given this size.
+    GuiResize {
+        width: u32,
+        height: u32,
+    },
+    GuiClose,
+    GuiPoll,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -39,6 +50,8 @@ pub(crate) enum Response {
     Loaded(PluginInfo),
     Params(Vec<ParamInfo>),
     Latency(u32),
+    Gui(GuiSize),
+    GuiState(GuiState),
     /// For `SaveState`, the state is the frame's blob.
     Ok,
     Error(String),

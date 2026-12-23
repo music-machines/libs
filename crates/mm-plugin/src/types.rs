@@ -77,6 +77,29 @@ pub struct PluginInfo {
     /// was loaded. `u32::MAX` means for ever.
     pub tail: u32,
     pub has_state: bool,
+    /// It has a window of its own that can be embedded in an X11 window; see
+    /// [`Plugin::open_gui`](crate::Plugin::open_gui).
+    #[serde(default)]
+    pub gui: bool,
+}
+
+/// The size of a plugin's window, in pixels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuiSize {
+    pub width: u32,
+    pub height: u32,
+    /// Whether the plugin lets its window be given another size.
+    pub resizable: bool,
+}
+
+/// What a plugin's window has done since last asked.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GuiState {
+    pub open: bool,
+    /// The size the plugin now wants its window to be.
+    pub resize: Option<GuiSize>,
+    /// The plugin closed it itself.
+    pub closed: bool,
 }
 
 /// One plugin parameter and its current value.

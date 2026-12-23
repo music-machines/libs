@@ -11,10 +11,14 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr, CString};
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::sync::Mutex;
 
+use vst3::Steinberg::Linux::*;
 use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{Class, ComPtr, ComWrapper, Interface};
+
+use super::vst3_gui::run_loop;
 
 /// Largest state a plugin may write.
 const MAX_STREAM: usize = 128 << 20;
@@ -38,11 +42,34 @@ fn is<I: Interface>(iid: &TUID) -> bool {
     iid.map(|c| c as u8) == I::IID
 }
 
-/// The host itself: its name, and the messages plugins send between their parts.
+/// The host itself: its name, the messages plugins send between their parts,
+/// and the run loop Linux plugins borrow for their main-thread work.
 pub(super) struct Host;
 
 impl Class for Host {
-    type Interfaces = (IHostApplication,);
+    type Interfaces = (IHostApplication, IRunLoop);
+}
+
+impl IRunLoopTrait for Host {
+    unsafe fn registerEventHandler(
+        &self,
+        handler: *mut IEventHandler,
+        fd: FileDescriptor,
+    ) -> tresult {
+        run_loop::register_event_handler(handler, fd)
+    }
+
+    unsafe fn unregisterEventHandler(&self, handler: *mut IEventHandler) -> tresult {
+        run_loop::unregister_event_handler(handler)
+    }
+
+    unsafe fn registerTimer(&self, handler: *mut ITimerHandler, ms: TimerInterval) -> tresult {
+        run_loop::register_timer(handler, ms)
+    }
+
+    unsafe fn unregisterTimer(&self, handler: *mut ITimerHandler) -> tresult {
+        run_loop::unregister_timer(handler)
+    }
 }
 
 impl IHostApplicationTrait for Host {
@@ -523,6 +550,8 @@ impl IEventListTrait for Events {
 pub(super) struct Handler {
     /// Flags of `restartComponent` not yet acted on.
     pub restart: AtomicI32,
+    /// Normalised values the plugin's window has set, not yet passed on.
+    edits: Mutex<Vec<(ParamID, ParamValue)>>,
 }
 
 impl Class for Handler {
@@ -534,6 +563,14 @@ impl Handler {
     pub fn take(&self, flags: i32) -> bool {
         self.restart.fetch_and(!flags, Ordering::AcqRel) & flags != 0
     }
+
+    fn edits(&self) -> std::sync::MutexGuard<'_, Vec<(ParamID, ParamValue)>> {
+        self.edits.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub fn take_edits(&self) -> Vec<(ParamID, ParamValue)> {
+        std::mem::take(&mut *self.edits())
+    }
 }
 
 impl IComponentHandlerTrait for Handler {
@@ -541,7 +578,13 @@ impl IComponentHandlerTrait for Handler {
         kResultOk
     }
 
-    unsafe fn performEdit(&self, _: ParamID, _: ParamValue) -> tresult {
+    unsafe fn performEdit(&self, id: ParamID, value: ParamValue) -> tresult {
+        // Only the latest of each parameter matters.
+        let mut edits = self.edits();
+        match edits.iter_mut().find(|e| e.0 == id) {
+            Some(edit) => edit.1 = value,
+            None => edits.push((id, value)),
+        }
         kResultOk
     }
 
