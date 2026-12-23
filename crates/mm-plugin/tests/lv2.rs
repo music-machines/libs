@@ -74,6 +74,8 @@ fn bundles_are_found_and_scanned() {
     );
     assert!(!gain.is_instrument());
     assert!(report.plugins[5].descriptor.is_instrument());
+    assert!(report.plugins[6].descriptor.is_note_effect());
+    assert!(!gain.is_note_effect());
 }
 
 #[test]
