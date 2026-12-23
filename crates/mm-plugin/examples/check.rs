@@ -84,6 +84,9 @@ fn main() -> anyhow::Result<ExitCode> {
 struct Heard {
     peak: f32,
     finite: bool,
+    /// Which extra outputs made a sound, and how many MIDI messages came out.
+    aux: Vec<bool>,
+    midi: usize,
 }
 
 /// Play a second: a held chord into an instrument, a tone into an effect.
@@ -94,7 +97,10 @@ fn play(plugin: &Plugin, blocks: usize, pace: bool) -> Heard {
     let mut heard = Heard {
         peak: 0.0,
         finite: true,
+        aux: vec![false; plugin.info().aux_outputs.len()],
+        midi: 0,
     };
+    let (mut aux_l, mut aux_r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
     for block in 0..blocks {
         if notes && block == 0 {
             for key in [48, 60, 67] {
@@ -122,6 +128,14 @@ fn play(plugin: &Plugin, blocks: usize, pace: bool) -> Heard {
             heard.finite &= s.is_finite();
             heard.peak = heard.peak.max(s.abs());
         }
+        for (port, sounded) in heard.aux.iter_mut().enumerate() {
+            processor.read_output(port, &mut aux_l, &mut aux_r);
+            for &s in aux_l.iter().chain(&aux_r) {
+                heard.finite &= s.is_finite();
+                *sounded |= s != 0.0;
+            }
+        }
+        processor.take_midi(|_, _| heard.midi += 1);
         if pace {
             std::thread::sleep(Duration::from_secs_f64(BLOCK as f64 / RATE));
         }
@@ -201,7 +215,17 @@ fn check(
     let heard = play(&plugin, RATE as usize / BLOCK, false);
     running(&plugin, "processing")?;
     anyhow::ensure!(heard.finite, "output is not finite");
-    if heard.peak == 0.0 {
+    let sounding = heard.aux.iter().filter(|s| **s).count();
+    let note_output = plugin.info().note_output;
+    let mut extras = String::new();
+    if !heard.aux.is_empty() {
+        extras += &format!(", {sounding} of {} extra outputs sound", heard.aux.len());
+    }
+    if note_output {
+        extras += &format!(", {} MIDI out", heard.midi);
+    }
+    // A note effect has no audio to be silent.
+    if heard.peak == 0.0 && sounding == 0 && plugin.info().audio_outputs > 0 {
         warnings.push("silent".into());
     } else if heard.peak > 8.0 {
         warnings.push(format!("peak {:.1}", heard.peak));
@@ -249,7 +273,7 @@ fn check(
 
     let info = live.info();
     Ok(format!(
-        "{}>{}{}, {} params, state {} B, peak {:.3}, latency {latency}",
+        "{}>{}{}, {} params, state {} B, peak {:.3}, latency {latency}{extras}",
         info.audio_inputs,
         info.audio_outputs,
         if info.note_input { " notes" } else { "" },
