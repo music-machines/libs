@@ -9,7 +9,9 @@ use common::*;
 use mm_plugin::{
     find_plugin_files, scan_files, Config, Plugin, PluginEvent, PluginProcessor, Status, Transport,
 };
-use mm_plugin_test::{LV2_CLOCK, LV2_DELAY, LV2_GAIN, LV2_SIDECHAIN, LV2_SINE, LV2_WORKER};
+use mm_plugin_test::{
+    LV2_CLOCK, LV2_DELAY, LV2_GAIN, LV2_MULTI, LV2_SIDECHAIN, LV2_SINE, LV2_TRANSPOSE, LV2_WORKER,
+};
 use mm_testdir::TestDir;
 
 struct Bundle {
@@ -58,8 +60,10 @@ fn bundles_are_found_and_scanned() {
             LV2_CLOCK,
             LV2_DELAY,
             LV2_GAIN,
+            LV2_MULTI,
             LV2_SIDECHAIN,
             LV2_SINE,
+            LV2_TRANSPOSE,
             LV2_WORKER
         ]
     );
@@ -69,7 +73,15 @@ fn bundles_are_found_and_scanned() {
         ("Test Gain", "1.0")
     );
     assert!(!gain.is_instrument());
-    assert!(report.plugins[4].descriptor.is_instrument());
+    assert!(report.plugins[5].descriptor.is_instrument());
+}
+
+#[test]
+fn extra_outputs_and_the_notes_a_plugin_sends() {
+    let bundle = Bundle::new("multi");
+    let config = Config::offline(RATE, BLOCK);
+    outputs_are_separate(&bundle.load(LV2_MULTI, &config), 1);
+    notes_come_out(&bundle.load(LV2_TRANSPOSE, &config));
 }
 
 #[test]

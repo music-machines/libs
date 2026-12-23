@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 
 use anyhow::{bail, Context, Result};
 
-use crate::shm::{self, Channel, Shm};
-use crate::types::{Bar, PluginEvent, Transport};
+use crate::shm::{self, Channel, RawEvent, Shm};
+use crate::types::{Bar, PluginEvent, Transport, MAX_AUX_OUTPUTS};
 
 use super::backend::{Instance, Processor};
 use super::mark_audio_thread;
@@ -386,6 +386,18 @@ impl Runner {
         self.processor.output(&mut self.l[..n], &mut self.r[..n]);
         self.shm.write(Channel::OutL, start, &self.l[..n]);
         self.shm.write(Channel::OutR, start, &self.r[..n]);
+        for port in 0..self.processor.aux_outputs().min(MAX_AUX_OUTPUTS) {
+            self.processor
+                .aux_output(port, &mut self.l[..n], &mut self.r[..n]);
+            self.shm.write(Channel::Aux(port, 0), start, &self.l[..n]);
+            self.shm.write(Channel::Aux(port, 1), start, &self.r[..n]);
+        }
+        // Before `done` is published, so that the engine finds them.
+        let shm = &self.shm;
+        self.processor.midi_out(&mut |time, data| {
+            let frame = start + u64::from(time).min(n as u64 - 1);
+            shm.push_output(RawEvent::new(frame, PluginEvent::Midi(data)));
+        });
     }
 }
 

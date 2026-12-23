@@ -171,6 +171,8 @@ pub(super) struct Lv2Processor {
     /// The block's input and output: main pair, then sidechain.
     input: [Vec<f32>; 4],
     output: [Vec<f32>; 2],
+    /// The MIDI the plugin sent in the last run.
+    sent: Vec<(u32, [u8; 3])>,
     max_block: usize,
     sample_rate: f64,
 }
@@ -197,6 +199,7 @@ impl Lv2Processor {
             urids: Urids::new(),
             input: std::array::from_fn(|_| vec![0.0; max_block]),
             output: std::array::from_fn(|_| vec![0.0; max_block]),
+            sent: Vec::with_capacity(crate::shm::EVENT_CAPACITY),
             max_block,
             sample_rate: instance.sample_rate,
             instance,
@@ -340,6 +343,7 @@ impl Lv2Processor {
             self.instance.worker.wait_idle();
         }
         self.respond();
+        self.collect_midi(from);
         // SAFETY: null or the plugin's interface.
         if let Some(end) =
             unsafe { self.instance.worker_interface.as_ref() }.and_then(|w| w.end_run)
@@ -348,6 +352,50 @@ impl Lv2Processor {
             unsafe { end(self.instance.handle) };
         }
         self.read_back();
+    }
+
+    /// Keep the MIDI of the output sequence, for a piece starting at `from`.
+    fn collect_midi(&mut self, from: usize) {
+        let Some(port) = self.instance.layout.midi_out else {
+            return;
+        };
+        let Some(Buffer::Events(words)) = self.buffers.get(port as usize) else {
+            return;
+        };
+        // The atom header: the body's size, then its type.
+        let split = |word: u64| {
+            let b = word.to_ne_bytes();
+            (
+                u32::from_ne_bytes([b[0], b[1], b[2], b[3]]),
+                u32::from_ne_bytes([b[4], b[5], b[6], b[7]]),
+            )
+        };
+        let (size, type_) = split(words[0]);
+        if type_ != self.urids.sequence {
+            return;
+        }
+        // The body starts with the sequence's unit and pad.
+        let end = (1 + (size as usize).div_ceil(8)).min(words.len());
+        let mut at = 2;
+        while at + 2 <= end {
+            let time = words[at] as i64;
+            let (length, kind) = split(words[at + 1]);
+            let next = at + 2 + (length as usize).div_ceil(8);
+            if next > end {
+                break;
+            }
+            if kind == self.urids.midi && (1..=3).contains(&length) {
+                let b = words[at + 2].to_ne_bytes();
+                let mut data = [0; 3];
+                data[..length as usize].copy_from_slice(&b[..length as usize]);
+                // Channel messages only.
+                let time = from as i64 + time.max(0);
+                if (0x80..0xf0).contains(&data[0]) && self.sent.len() < self.sent.capacity() {
+                    self.sent.push((time as u32, data));
+                }
+            }
+            at = next;
+        }
     }
 
     /// Note what the run left in the control ports.
@@ -451,6 +499,7 @@ impl Processor for Lv2Processor {
         feed(&layout.inputs, 0);
         feed(&layout.sidechain, 2);
 
+        self.sent.clear();
         let mut from = 0;
         while from < n {
             let to = self
@@ -481,6 +530,28 @@ impl Processor for Lv2Processor {
         let n = l.len();
         l.copy_from_slice(&self.output[0][..n]);
         r.copy_from_slice(&self.output[1][..n]);
+    }
+
+    fn aux_outputs(&self) -> usize {
+        self.instance.layout.aux.len()
+    }
+
+    fn aux_output(&mut self, port: usize, l: &mut [f32], r: &mut [f32]) {
+        let n = l.len();
+        let ports = self.instance.layout.aux.get(port);
+        for (side, out) in [l, r].into_iter().enumerate() {
+            let index = ports.and_then(|p| p.get(side).or(p.first()));
+            match index.map(|&p| &self.buffers[p as usize]) {
+                Some(Buffer::Samples(s)) => out.copy_from_slice(&s[..n]),
+                _ => out.fill(0.0),
+            }
+        }
+    }
+
+    fn midi_out(&mut self, f: &mut dyn FnMut(u32, [u8; 3])) {
+        for &(time, data) in &self.sent {
+            f(time, data);
+        }
     }
 
     fn flush(&mut self) {

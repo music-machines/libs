@@ -11,8 +11,8 @@ use mm_plugin::{
     Status, Transport,
 };
 use mm_plugin_test::{
-    CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN,
-    PORTS_ID, SIDECHAIN_ID, SINE_ID,
+    CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, MULTI_ID, PARAM_DELAY, PARAM_FAULT,
+    PARAM_GAIN, PORTS_ID, SIDECHAIN_ID, SINE_ID, TRANSPOSE_ID,
 };
 
 #[test]
@@ -41,7 +41,9 @@ fn scanning_survives_bad_files() {
             LATE_ID,
             PORTS_ID,
             CLOCK_ID,
-            SIDECHAIN_ID
+            SIDECHAIN_ID,
+            MULTI_ID,
+            TRANSPOSE_ID
         ]
     );
     assert!(report.plugins[1].descriptor.is_instrument());
@@ -91,6 +93,41 @@ fn realtime_processing_is_one_block_late() {
 
     assert!(all(&block(&processor, 0.5), 0.0), "pipeline fill is silent");
     pump_until(&processor, |out| all(out, 0.25));
+}
+
+#[test]
+fn extra_outputs_and_the_notes_a_plugin_sends() {
+    let fixture = Fixture::new("multi");
+    let config = Config::offline(RATE, BLOCK);
+    let multi = fixture.load(MULTI_ID, &config);
+    let names: Vec<_> = multi.info().aux_outputs.iter().map(|p| &p.name).collect();
+    assert_eq!(names, ["Out 2", "Out 3", "Out 4"]);
+    outputs_are_separate(&multi, 3);
+    notes_come_out(&fixture.load(TRANSPOSE_ID, &config));
+}
+
+#[test]
+fn extra_outputs_stay_aligned_in_real_time_and_stop_when_bypassed() {
+    let fixture = Fixture::new("multi-live");
+    let multi = fixture.load(MULTI_ID, &Config::realtime(RATE, BLOCK));
+    let processor = multi.processor();
+    processor.push_event(
+        0,
+        PluginEvent::NoteOn {
+            channel: 0,
+            key: 61,
+            velocity: 127,
+        },
+    );
+    let (mut l, mut r) = (vec![0.0; BLOCK], vec![0.0; BLOCK]);
+    pump_until(&processor, |_| {
+        processor.read_output(0, &mut l, &mut r);
+        all(&l, 1.0)
+    });
+    processor.set_bypass(true);
+    block_of(&processor, BLOCK);
+    processor.read_output(0, &mut l, &mut r);
+    assert!(all(&l, 0.0));
 }
 
 #[test]

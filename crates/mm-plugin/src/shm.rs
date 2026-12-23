@@ -3,7 +3,8 @@
 //! Audio is a pair of rings indexed by a frame count that only grows. The engine
 //! writes input frames and publishes `written`; the host processes them and
 //! publishes `done`, so output frame `k` answers input frame `k`. Events go in
-//! a third ring, stamped with the input frame they belong to.
+//! a third ring, stamped with the input frame they belong to. MIDI the plugin
+//! sends comes back in a fourth, stamped the same way.
 
 use std::fs::OpenOptions;
 use std::io;
@@ -14,10 +15,10 @@ use std::time::Duration;
 
 use memmap2::{MmapOptions, MmapRaw};
 
-use crate::types::PluginEvent;
+use crate::types::{PluginEvent, MAX_AUX_OUTPUTS};
 
 const MAGIC: u32 = 0x6d6d_706c;
-const VERSION: u32 = 4;
+const VERSION: u32 = 5;
 
 pub(crate) const EVENT_CAPACITY: usize = 4096;
 
@@ -41,6 +42,8 @@ pub(crate) struct Header {
     /// them; both can change while the plugin runs.
     pub latency: AtomicU32,
     pub tail: AtomicU32,
+    pub out_write: AtomicU64,
+    pub out_read: AtomicU64,
 }
 
 #[repr(C)]
@@ -87,7 +90,6 @@ impl RawEvent {
         }
     }
 
-    #[cfg(feature = "host")]
     pub fn event(&self) -> Option<PluginEvent> {
         let [x, y, z, _] = self.a.to_le_bytes();
         Some(match self.kind {
@@ -127,17 +129,37 @@ impl RawEvent {
 /// Which audio array a copy touches.
 #[derive(Clone, Copy)]
 pub(crate) enum Channel {
-    InL = 0,
-    InR = 1,
-    OutL = 2,
-    OutR = 3,
+    InL,
+    InR,
+    OutL,
+    OutR,
     /// The sidechain input.
-    KeyL = 4,
-    KeyR = 5,
+    KeyL,
+    KeyR,
+    /// A side (0 left, 1 right) of an output port after the main one.
+    Aux(usize, usize),
 }
 
-/// Audio arrays in the mapping, one per [`Channel`].
-const CHANNELS: usize = 6;
+impl Channel {
+    fn index(self) -> usize {
+        match self {
+            Channel::InL => 0,
+            Channel::InR => 1,
+            Channel::OutL => 2,
+            Channel::OutR => 3,
+            Channel::KeyL => 4,
+            Channel::KeyR => 5,
+            Channel::Aux(port, side) => {
+                assert!(port < MAX_AUX_OUTPUTS && side < 2);
+                6 + 2 * port + side
+            }
+        }
+    }
+}
+
+/// Audio arrays in the mapping, one per [`Channel`]. Those nothing writes take
+/// no memory: the file is sparse.
+const CHANNELS: usize = 6 + 2 * MAX_AUX_OUTPUTS;
 
 pub(crate) struct Shm {
     map: MmapRaw,
@@ -147,7 +169,7 @@ pub(crate) struct Shm {
 fn bytes_for(capacity: usize) -> usize {
     std::mem::size_of::<Header>()
         + capacity * CHANNELS * std::mem::size_of::<f32>()
-        + EVENT_CAPACITY * std::mem::size_of::<RawEvent>()
+        + 2 * EVENT_CAPACITY * std::mem::size_of::<RawEvent>()
 }
 
 impl Shm {
@@ -236,7 +258,7 @@ impl Shm {
                 .as_mut_ptr()
                 .add(std::mem::size_of::<Header>())
                 .cast::<f32>()
-                .add(channel as usize * self.capacity)
+                .add(channel.index() * self.capacity)
         }
     }
 
@@ -313,6 +335,45 @@ impl Shm {
     #[cfg(feature = "host")]
     pub fn pop_event(&self) {
         self.header().ev_read.fetch_add(1, Ordering::Release);
+    }
+
+    fn out_slot(&self, index: u64) -> *mut RawEvent {
+        // SAFETY: the second ring follows the first.
+        unsafe {
+            self.event_slot(0)
+                .add(EVENT_CAPACITY + index as usize % EVENT_CAPACITY)
+        }
+    }
+
+    /// Append an event from the plugin. False if the ring is full.
+    #[cfg(feature = "host")]
+    pub fn push_output(&self, event: RawEvent) -> bool {
+        let header = self.header();
+        let write = header.out_write.load(Ordering::Relaxed);
+        let read = header.out_read.load(Ordering::Acquire);
+        if write.wrapping_sub(read) >= EVENT_CAPACITY as u64 {
+            return false;
+        }
+        // SAFETY: the slot is free until `out_write` is published.
+        unsafe { self.out_slot(write).write(event) };
+        header.out_write.store(write + 1, Ordering::Release);
+        true
+    }
+
+    /// Take the oldest event from the plugin whose frame is before `end`. One
+    /// consumer only.
+    pub fn pop_output(&self, end: u64) -> Option<RawEvent> {
+        let header = self.header();
+        let read = header.out_read.load(Ordering::Relaxed);
+        if read == header.out_write.load(Ordering::Acquire) {
+            return None;
+        }
+        // SAFETY: published by the producer.
+        let event = unsafe { self.out_slot(read).read() };
+        (event.frame < end).then(|| {
+            header.out_read.store(read + 1, Ordering::Release);
+            event
+        })
     }
 }
 

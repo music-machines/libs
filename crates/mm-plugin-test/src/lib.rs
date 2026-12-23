@@ -27,6 +27,14 @@ pub const SINE_ID: &str = "org.music-machines.test.sine";
 pub const DELAY_ID: &str = "org.music-machines.test.delay";
 pub const LATE_ID: &str = "org.music-machines.test.late";
 pub const PORTS_ID: &str = "org.music-machines.test.ports";
+/// An instrument with [`MULTI_PORTS`] stereo outputs, named `Out 1` on. While a
+/// key is held, its velocity (0 to 1) is added to port `key % MULTI_PORTS`.
+pub const MULTI_ID: &str = "org.music-machines.test.multi";
+pub const MULTI_PORTS: u32 = 4;
+/// A note effect with no audio: every note comes out [`TRANSPOSE`] keys up, on
+/// the frame it went in.
+pub const TRANSPOSE_ID: &str = "org.music-machines.test.transpose";
+pub const TRANSPOSE: u8 = 12;
 /// Writes the transport it is given into its output: the tempo over 1000 on the
 /// left, negative while stopped, and the song position in quarter notes over
 /// 1000 on the right. Silent without one.
@@ -132,6 +140,14 @@ pub const VST3_CLOCK: &str = "6D6D0001746573740000000000000005";
 pub const VST3_KEY: &str = "6D6D0001746573740000000000000006";
 /// Like [`PORTS_ID`], with notes.
 pub const VST3_PORTS: &str = "6D6D0001746573740000000000000007";
+/// As [`MULTI_ID`].
+pub const VST3_MULTI: &str = "6D6D0001746573740000000000000008";
+/// As [`TRANSPOSE_ID`].
+pub const VST3_TRANSPOSE: &str = "6D6D0001746573740000000000000009";
+/// The LV2 [`MULTI_ID`], with two pairs of outputs: `key % 2`.
+pub const LV2_MULTI: &str = "urn:mm:test:multi";
+/// The LV2 [`TRANSPOSE_ID`].
+pub const LV2_TRANSPOSE: &str = "urn:mm:test:transpose";
 
 /// Ids of the LV2 plugins in [`lv2_bundle`]. Ports are named by symbol.
 pub const LV2_GAIN: &str = "urn:mm:test:gain";
@@ -265,6 +281,23 @@ fn plugins() -> Vec<(
     ];
     let mut worker = stereo();
     worker.push(control(4, "load", "Load", (0.0, 8.0, 0.5), ""));
+    let multi = vec![
+        events(0, "midi:MidiEvent"),
+        audio(1, "Output", "out_l", ""),
+        audio(2, "Output", "out_r", ""),
+        audio(3, "Output", "two_l", ""),
+        audio(4, "Output", "two_r", ""),
+    ];
+    let transpose = vec![
+        events(0, "midi:MidiEvent"),
+        port(
+            1,
+            "lv2:OutputPort, atom:AtomPort",
+            "notes",
+            "Notes",
+            "; atom:bufferType atom:Sequence ; atom:supports midi:MidiEvent",
+        ),
+    ];
     let state = "; lv2:extensionData <http://lv2plug.in/ns/ext/state#interface>";
     let works = "; lv2:requiredFeature work:schedule ; \
         lv2:extensionData work:interface, <http://lv2plug.in/ns/ext/state#interface>";
@@ -292,6 +325,14 @@ fn plugins() -> Vec<(
             "Test Worker",
             works,
             worker,
+        ),
+        (LV2_MULTI, "lv2:InstrumentPlugin", "Test Multi", "", multi),
+        (
+            LV2_TRANSPOSE,
+            "lv2:MIDIPlugin",
+            "Test Transpose",
+            "",
+            transpose,
         ),
     ]
 }

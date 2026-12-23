@@ -19,6 +19,11 @@ impl PluginDescriptor {
     pub fn is_instrument(&self) -> bool {
         self.features.iter().any(|f| f == "instrument")
     }
+
+    /// Whether it says it works on notes rather than on audio.
+    pub fn is_note_effect(&self) -> bool {
+        self.features.iter().any(|f| f == "note-effect")
+    }
 }
 
 /// The result of scanning several files.
@@ -35,6 +40,17 @@ pub struct ScannedPlugin {
     pub descriptor: PluginDescriptor,
 }
 
+/// Most audio output ports beyond the main one that are carried.
+pub const MAX_AUX_OUTPUTS: usize = 31;
+
+/// An audio output port beyond the main one, as of a multi-output instrument.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OutputPort {
+    pub name: String,
+    /// Read as stereo: a mono port is heard on both sides.
+    pub channels: u32,
+}
+
 /// What a loaded plugin offers.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PluginInfo {
@@ -48,6 +64,12 @@ pub struct PluginInfo {
     #[serde(default)]
     pub sidechain_inputs: u32,
     pub note_input: bool,
+    /// Whether it sends notes or other MIDI out.
+    #[serde(default)]
+    pub note_output: bool,
+    /// The output ports after the main one, at most [`MAX_AUX_OUTPUTS`].
+    #[serde(default)]
+    pub aux_outputs: Vec<OutputPort>,
     /// Frames of latency the plugin itself reports. `PluginProcessor::latency`
     /// adds what the process boundary costs.
     pub latency: u32,

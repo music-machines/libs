@@ -337,14 +337,46 @@ impl Processor for Vst3Processor {
     }
 
     fn output(&mut self, l: &mut [f32], r: &mut [f32]) {
-        let n = l.len();
-        l.fill(0.0);
-        if let Some(left) = self.outputs.channel(0, 0, n) {
-            l.copy_from_slice(left);
-        }
-        match self.outputs.channel(0, 1, n) {
-            Some(right) => r.copy_from_slice(right),
-            None => r.copy_from_slice(l),
+        stereo(&mut self.outputs, 0, l, r);
+    }
+
+    fn aux_outputs(&self) -> usize {
+        self.outputs.buffers.len().saturating_sub(1)
+    }
+
+    fn aux_output(&mut self, port: usize, l: &mut [f32], r: &mut [f32]) {
+        stereo(&mut self.outputs, port + 1, l, r);
+    }
+
+    fn midi_out(&mut self, f: &mut dyn FnMut(u32, [u8; 3])) {
+        for event in self.sent.object.list.borrow().iter() {
+            let time = event.sampleOffset.max(0) as u32;
+            let kind = u32::from(event.r#type);
+            // SAFETY: the type says which member the plugin wrote.
+            unsafe {
+                if kind == Event_::EventTypes_::kNoteOnEvent as u32 {
+                    let on = event.__field0.noteOn;
+                    let velocity = (on.velocity * 127.0).round().clamp(1.0, 127.0) as u8;
+                    let status = 0x90 | (on.channel as u8 & 15);
+                    f(time, [status, on.pitch as u8 & 127, velocity]);
+                } else if kind == Event_::EventTypes_::kNoteOffEvent as u32 {
+                    let off = event.__field0.noteOff;
+                    let velocity = (off.velocity * 127.0).round().clamp(0.0, 127.0) as u8;
+                    let status = 0x80 | (off.channel as u8 & 15);
+                    f(time, [status, off.pitch as u8 & 127, velocity]);
+                } else if kind == Event_::EventTypes_::kLegacyMIDICCOutEvent as u32 {
+                    let out = event.__field0.midiCCOut;
+                    let channel = out.channel as u8 & 15;
+                    let (value, high) = (out.value as u8 & 127, out.value2 as u8 & 127);
+                    match out.controlNumber {
+                        n @ 0..=127 => f(time, [0xb0 | channel, n, value]),
+                        // Aftertouch and pitch bend have numbers of their own.
+                        128 => f(time, [0xd0 | channel, value, 0]),
+                        129 => f(time, [0xe0 | channel, value, high]),
+                        _ => {}
+                    }
+                }
+            }
         }
     }
 
@@ -355,6 +387,19 @@ impl Processor for Vst3Processor {
         self.inputs.clear(n);
         self.outputs.clear(n);
         self.call(n, None);
+    }
+}
+
+/// Read `bus` as stereo.
+fn stereo(buses: &mut Buses, bus: usize, l: &mut [f32], r: &mut [f32]) {
+    let n = l.len();
+    l.fill(0.0);
+    if let Some(left) = buses.channel(bus, 0, n) {
+        l.copy_from_slice(left);
+    }
+    match buses.channel(bus, 1, n) {
+        Some(right) => r.copy_from_slice(right),
+        None => r.copy_from_slice(l),
     }
 }
 

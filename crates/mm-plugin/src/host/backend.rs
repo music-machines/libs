@@ -62,4 +62,12 @@ pub(crate) trait Processor {
     fn output(&mut self, l: &mut [f32], r: &mut [f32]);
     /// Apply the queued parameter changes while no audio is flowing.
     fn flush(&mut self);
+    /// Output ports after the main one.
+    fn aux_outputs(&self) -> usize {
+        0
+    }
+    /// One of those, of the last run, as stereo.
+    fn aux_output(&mut self, _port: usize, _l: &mut [f32], _r: &mut [f32]) {}
+    /// The MIDI the last run sent out, each with its frame, in order.
+    fn midi_out(&mut self, _f: &mut dyn FnMut(u32, [u8; 3])) {}
 }

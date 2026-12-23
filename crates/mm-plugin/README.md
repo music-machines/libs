@@ -52,6 +52,16 @@ To check installed plugins without an audio device or a window, run
 parameters set and read back, is played, and has its state restored into a second
 instance; `--only TEXT` narrows it by name or id.
 
+## Extra outputs and MIDI out
+
+`PluginInfo::aux_outputs` names each output port after the main one, up to
+`MAX_AUX_OUTPUTS`. After `PluginProcessor::process`, `read_output` gives one of
+them for the same frames, on the same delay as the main output.
+`PluginInfo::note_output` says the plugin sends MIDI, which `take_midi` hands
+over with each message's frame: a CLAP note port or MIDI events, an LV2 atom
+output that takes MIDI, or a VST3 event bus. A plugin with notes in and out and
+no audio at all is loaded like any other.
+
 ## Latency and tail
 
 Many plugins only learn their latency once they process. So at load the host
@@ -127,9 +137,12 @@ loads the plugin.
   time you ask for `params`.
 - No loop points or recording state in the transport, and no modulation or note
   expression.
-- Audio is stereo, on each plugin's first port: a mono port gets the average,
-  a CLAP plugin's second input port is its sidechain, and further ports get
-  silence or are ignored.
+- Audio is stereo on each port: a mono input gets the average. A CLAP plugin's
+  second input port is its sidechain and further inputs get silence. LV2 has no
+  output ports to speak of, so audio outputs after the first two are paired in
+  order.
+- Only notes and plain MIDI messages come out: no SysEx, note expression or
+  parameter changes.
 - The host asks for `SCHED_FIFO` and carries on without it if refused, which can
   show up as late blocks on a busy system. See `PluginProcessor::late_blocks`.
 - Restarts are at most one every 50 ms.

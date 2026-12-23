@@ -11,7 +11,8 @@ use mm_plugin::{
     Transport,
 };
 use mm_plugin_test::{
-    DELAY_FRAMES, VST3_CLOCK, VST3_DELAY, VST3_GAIN, VST3_KEY, VST3_LATE, VST3_PORTS, VST3_SINE,
+    DELAY_FRAMES, VST3_CLOCK, VST3_DELAY, VST3_GAIN, VST3_KEY, VST3_LATE, VST3_MULTI, VST3_PORTS,
+    VST3_SINE, VST3_TRANSPOSE,
 };
 use mm_testdir::TestDir;
 
@@ -89,7 +90,17 @@ fn bundles_are_found_and_scanned() {
     let ids: Vec<_> = report.plugins.iter().map(|p| &p.descriptor.id).collect();
     assert_eq!(
         ids,
-        [VST3_GAIN, VST3_SINE, VST3_DELAY, VST3_LATE, VST3_CLOCK, VST3_KEY, VST3_PORTS]
+        [
+            VST3_GAIN,
+            VST3_SINE,
+            VST3_DELAY,
+            VST3_LATE,
+            VST3_CLOCK,
+            VST3_KEY,
+            VST3_PORTS,
+            VST3_MULTI,
+            VST3_TRANSPOSE
+        ]
     );
     let gain = &report.plugins[0].descriptor;
     assert_eq!(
@@ -282,6 +293,14 @@ fn a_sidechain_and_many_outputs() {
 
     let ports = bundle.load(VST3_PORTS, &config);
     assert!(all(&run(&ports.processor(), 0.5), 0.5));
+}
+
+#[test]
+fn extra_outputs_and_the_notes_a_plugin_sends() {
+    let bundle = Bundle::new("multi");
+    let config = Config::offline(RATE, BLOCK);
+    outputs_are_separate(&bundle.load(VST3_MULTI, &config), 3);
+    notes_come_out(&bundle.load(VST3_TRANSPOSE, &config));
 }
 
 #[test]

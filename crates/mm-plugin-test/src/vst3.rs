@@ -13,7 +13,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{uid, Class, ComPtr, ComRef, ComWrapper, Interface};
 
-use crate::{DELAY_FRAMES, MAX_DELAY_FRAMES, PORT_COUNT};
+use crate::{DELAY_FRAMES, MAX_DELAY_FRAMES, MULTI_PORTS, PORT_COUNT, TRANSPOSE};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -25,10 +25,12 @@ enum Kind {
     Clock,
     Key,
     Ports,
+    Multi,
+    Transpose,
 }
 
 /// Word 4 of each class id is its number here plus one.
-const KINDS: [(Kind, &str, &str); 7] = [
+const KINDS: [(Kind, &str, &str); 9] = [
     (Kind::Gain, "Test Gain", "Fx"),
     (Kind::Sine, "Test Sine", "Instrument|Synth"),
     (Kind::Delay, "Test Delay", "Fx|Delay"),
@@ -36,6 +38,8 @@ const KINDS: [(Kind, &str, &str); 7] = [
     (Kind::Clock, "Test Clock", "Fx"),
     (Kind::Key, "Test Key", "Fx"),
     (Kind::Ports, "Test Ports", "Instrument|Sampler"),
+    (Kind::Multi, "Test Multi", "Instrument|Sampler"),
+    (Kind::Transpose, "Test Transpose", "Fx"),
 ];
 const CONTROLLER: u32 = 100;
 
@@ -212,6 +216,8 @@ impl Component {
             (Kind::Sine, true) => 0,
             (Kind::Key, true) => 2,
             (Kind::Ports, false) => PORT_COUNT as i32,
+            (Kind::Multi, false) => MULTI_PORTS as i32,
+            (Kind::Multi, true) | (Kind::Transpose, _) => 0,
             _ => 1,
         }
     }
@@ -245,8 +251,12 @@ impl IComponentTrait for Component {
         if media == MediaTypes_::kAudio as MediaType {
             self.audio_buses(dir)
         } else {
-            let notes = matches!(self.kind, Kind::Sine | Kind::Ports);
-            i32::from(notes && dir == BusDirections_::kInput as BusDirection)
+            let input = dir == BusDirections_::kInput as BusDirection;
+            i32::from(match self.kind {
+                Kind::Sine | Kind::Ports | Kind::Multi => input,
+                Kind::Transpose => true,
+                _ => false,
+            })
         }
     }
 
@@ -265,7 +275,7 @@ impl IComponentTrait for Component {
         bus.direction = dir;
         bus.channelCount = 2;
         let name = match (self.kind, index) {
-            (Kind::Ports, n) if dir == BusDirections_::kOutput as BusDirection => {
+            (Kind::Ports | Kind::Multi, n) if dir == BusDirections_::kOutput as BusDirection => {
                 format!("Out {}", n + 1)
             }
             (_, 0) => "Main".to_string(),
@@ -413,6 +423,10 @@ impl IAudioProcessorTrait for Component {
                 }
             }
         }
+        if self.kind == Kind::Transpose {
+            transpose(data.inputEvents, data.outputEvents);
+            return kResultOk;
+        }
         let channel = |buses: *mut AudioBusBuffers, bus: usize, c: usize| -> &mut [f32] {
             let buffers = (*buses.add(bus)).__field0.channelBuffers32;
             std::slice::from_raw_parts_mut(*buffers.add(c), n)
@@ -448,16 +462,8 @@ impl IAudioProcessorTrait for Component {
                 let mut next = 0;
                 for i in 0..n {
                     while next < notes.len() && notes[next].sampleOffset as usize <= i {
-                        let e = notes[next];
+                        hold(&mut audio.voices, &notes[next]);
                         next += 1;
-                        let kind = u32::from(e.r#type);
-                        if kind == Event_::EventTypes_::kNoteOnEvent as u32 {
-                            let on = e.__field0.noteOn;
-                            audio.voices.push((on.pitch, on.velocity, 0.0));
-                        } else if kind == Event_::EventTypes_::kNoteOffEvent as u32 {
-                            let off = e.__field0.noteOff;
-                            audio.voices.retain(|v| v.0 != off.pitch);
-                        }
                     }
                     let mut sum = 0.0;
                     for (key, velocity, phase) in &mut audio.voices {
@@ -506,6 +512,27 @@ impl IAudioProcessorTrait for Component {
                     }
                 }
             }
+            Kind::Multi => {
+                let mut next = 0;
+                for i in 0..n {
+                    while next < notes.len() && notes[next].sampleOffset as usize <= i {
+                        hold(&mut audio.voices, &notes[next]);
+                        next += 1;
+                    }
+                    for port in 0..MULTI_PORTS as usize {
+                        let value: f32 = audio
+                            .voices
+                            .iter()
+                            .filter(|v| v.0 as usize % MULTI_PORTS as usize == port)
+                            .map(|v| v.1)
+                            .sum();
+                        for c in 0..2 {
+                            channel(data.outputs, port, c)[i] = value;
+                        }
+                    }
+                }
+            }
+            Kind::Transpose => {}
             Kind::Ports => {
                 for c in 0..2 {
                     for i in 0..n {
@@ -522,6 +549,40 @@ impl IAudioProcessorTrait for Component {
             Kind::Delay => DELAY_FRAMES as u32,
             _ => 0,
         }
+    }
+}
+
+/// Keep the list of held keys.
+unsafe fn hold(voices: &mut Vec<(i16, f32, f64)>, e: &Event) {
+    let kind = u32::from(e.r#type);
+    if kind == Event_::EventTypes_::kNoteOnEvent as u32 {
+        let on = e.__field0.noteOn;
+        voices.push((on.pitch, on.velocity, 0.0));
+    } else if kind == Event_::EventTypes_::kNoteOffEvent as u32 {
+        let off = e.__field0.noteOff;
+        voices.retain(|v| v.0 != off.pitch);
+    }
+}
+
+/// Send every note on and off [`TRANSPOSE`] keys up.
+unsafe fn transpose(input: *mut IEventList, output: *mut IEventList) {
+    let (Some(input), Some(output)) = (ComRef::from_raw(input), ComRef::from_raw(output)) else {
+        return;
+    };
+    for i in 0..input.getEventCount() {
+        let mut event: Event = std::mem::zeroed();
+        if input.getEvent(i, &mut event) != kResultOk {
+            continue;
+        }
+        let kind = u32::from(event.r#type);
+        if kind == Event_::EventTypes_::kNoteOnEvent as u32 {
+            event.__field0.noteOn.pitch += i16::from(TRANSPOSE);
+        } else if kind == Event_::EventTypes_::kNoteOffEvent as u32 {
+            event.__field0.noteOff.pitch += i16::from(TRANSPOSE);
+        } else {
+            continue;
+        }
+        output.addEvent(&mut event);
     }
 }
 

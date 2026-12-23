@@ -18,7 +18,7 @@ use vst3::Steinberg::Vst::*;
 use vst3::Steinberg::*;
 use vst3::{ComPtr, ComWrapper, Interface};
 
-use crate::types::{ParamInfo, PluginDescriptor, PluginInfo};
+use crate::types::{OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
 
 use super::backend::{Instance, Processor};
 use super::vst3_audio::Vst3Processor;
@@ -278,6 +278,7 @@ pub(crate) struct Vst3 {
     pub(super) inputs: Vec<u32>,
     pub(super) outputs: Vec<u32>,
     pub(super) notes: bool,
+    note_output: bool,
     offline: bool,
     pub(super) sample_rate: f64,
     info: PluginInfo,
@@ -353,6 +354,7 @@ impl Vst3 {
                 inputs: Vec::new(),
                 outputs: Vec::new(),
                 notes: component.getBusCount(EVENT, INPUT) > 0,
+                note_output: component.getBusCount(EVENT, OUTPUT) > 0,
                 offline,
                 sample_rate,
                 info: PluginInfo {
@@ -361,6 +363,8 @@ impl Vst3 {
                     audio_outputs: 0,
                     sidechain_inputs: 0,
                     note_input: false,
+                    note_output: false,
+                    aux_outputs: Vec::new(),
                     latency: 0,
                     tail: 0,
                     has_state: true,
@@ -381,6 +385,8 @@ impl Vst3 {
             instance.info.audio_outputs = instance.outputs.first().copied().unwrap_or(0);
             instance.info.sidechain_inputs = instance.inputs.get(1).copied().unwrap_or(0);
             instance.info.note_input = instance.notes;
+            instance.info.note_output = instance.note_output;
+            instance.info.aux_outputs = instance.aux_names();
             instance.info.latency = Instance::latency(&instance);
             instance.info.tail = Instance::tail(&instance);
             Ok(instance)
@@ -467,7 +473,33 @@ impl Vst3 {
         if self.notes {
             self.component.activateBus(EVENT, INPUT, 0, 1);
         }
+        if self.note_output {
+            self.component.activateBus(EVENT, OUTPUT, 0, 1);
+        }
         Ok(())
+    }
+
+    /// The output buses after the main one, named.
+    fn aux_names(&self) -> Vec<OutputPort> {
+        let aux = self.outputs.iter().enumerate().skip(1);
+        aux.take(MAX_AUX_OUTPUTS)
+            .map(|(index, &channels)| {
+                // SAFETY: a record the component may fill, for a bus it has.
+                let name = unsafe {
+                    let mut bus: BusInfo = std::mem::zeroed();
+                    let told = self
+                        .component
+                        .getBusInfo(AUDIO, OUTPUT, index as int32, &mut bus);
+                    (told == kResultOk).then(|| read_string128(&bus.name))
+                };
+                OutputPort {
+                    name: name
+                        .filter(|n| !n.is_empty())
+                        .unwrap_or_else(|| format!("Output {}", index + 1)),
+                    channels,
+                }
+            })
+            .collect()
     }
 
     pub(super) fn mode(&self) -> int32 {

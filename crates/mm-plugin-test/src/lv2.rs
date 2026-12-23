@@ -2,6 +2,8 @@
 
 use std::ffi::{c_char, c_void, CStr};
 
+use crate::TRANSPOSE;
+
 type Handle = *mut c_void;
 
 #[repr(C)]
@@ -68,6 +70,8 @@ enum Kind {
     Sidechain,
     Clock,
     Worker,
+    Multi,
+    Transpose,
 }
 
 const MAX_DELAY: usize = 4096;
@@ -84,6 +88,7 @@ struct Urids {
     urid: u32,
     factor: u32,
     kind: u32,
+    sequence: u32,
 }
 
 struct Plugin {
@@ -134,6 +139,39 @@ impl Plugin {
                 f(frame as usize, type_, base.add(at + 16));
                 at += 16 + size.div_ceil(8) * 8;
             }
+        }
+    }
+
+    /// Write every note of port 0 into the sequence on port 1, [`TRANSPOSE`]
+    /// keys up.
+    fn transpose(&self) {
+        let out = self.ports[1].cast::<u8>();
+        // SAFETY: the host connects a buffer whose size says what it holds.
+        unsafe {
+            let capacity = out.cast::<u32>().read() as usize;
+            let mut at = 16;
+            self.events(0, |frame, type_, body| {
+                if type_ != self.urids.midi || at + 24 > 8 + capacity {
+                    return;
+                }
+                // A note has three bytes.
+                let [status, key, velocity] = [*body, *body.add(1), *body.add(2)];
+                if !matches!(status & 0xf0, 0x80 | 0x90) {
+                    return;
+                }
+                let key = (key + TRANSPOSE).min(127);
+                // There is room for one more event.
+                out.add(at).cast::<i64>().write(frame as i64);
+                out.add(at + 8).cast::<u32>().write(3);
+                out.add(at + 12).cast::<u32>().write(self.urids.midi);
+                out.add(at + 16)
+                    .cast::<[u8; 3]>()
+                    .write([status, key, velocity]);
+                at += 24;
+            });
+            out.cast::<u32>().write(at as u32 - 8);
+            out.add(4).cast::<u32>().write(self.urids.sequence);
+            out.add(8).cast::<u64>().write(0);
         }
     }
 
@@ -253,6 +291,40 @@ impl Plugin {
                     };
                 }
             }
+            Kind::Multi => {
+                let mut messages = Vec::new();
+                self.events(0, |frame, type_, body| {
+                    if type_ == self.urids.midi {
+                        // SAFETY: a note has three bytes.
+                        messages.push((frame, unsafe { [*body, *body.add(1), *body.add(2)] }));
+                    }
+                });
+                let mut next = 0;
+                for i in 0..n {
+                    while next < messages.len() && messages[next].0 <= i {
+                        let [status, key, velocity] = messages[next].1;
+                        self.notes.retain(|(k, _)| *k != key);
+                        if status & 0xf0 == 0x90 && velocity > 0 {
+                            // The velocity, where the sine keeps a phase.
+                            self.notes.push((key, f64::from(velocity) / 127.0));
+                        }
+                        next += 1;
+                    }
+                    // Outputs 1 to 4 are two pairs.
+                    for pair in 0..2 {
+                        let value: f64 = self
+                            .notes
+                            .iter()
+                            .filter(|(key, _)| usize::from(*key) % 2 == pair)
+                            .map(|(_, velocity)| velocity)
+                            .sum();
+                        for c in 0..2 {
+                            self.audio(1 + pair * 2 + c, n)[i] = value as f32;
+                        }
+                    }
+                }
+            }
+            Kind::Transpose => self.transpose(),
             Kind::Worker => {
                 let load = self.control(4);
                 if load != self.loaded {
@@ -310,6 +382,7 @@ unsafe extern "C" fn instantiate(
             urid: urid(c"http://lv2plug.in/ns/ext/atom#URID"),
             factor: urid(c"urn:mm:test#factor"),
             kind: urid(c"urn:mm:test#kind"),
+            sequence: urid(c"http://lv2plug.in/ns/ext/atom#Sequence"),
         };
         let kind = KINDS[DESCRIPTORS
             .iter()
@@ -472,22 +545,26 @@ const fn descriptor(uri: &'static CStr) -> Descriptor {
     }
 }
 
-const KINDS: [Kind; 6] = [
+const KINDS: [Kind; 8] = [
     Kind::Gain,
     Kind::Delay,
     Kind::Sine,
     Kind::Sidechain,
     Kind::Clock,
     Kind::Worker,
+    Kind::Multi,
+    Kind::Transpose,
 ];
 
-static DESCRIPTORS: [Descriptor; 6] = [
+static DESCRIPTORS: [Descriptor; 8] = [
     descriptor(c"urn:mm:test:gain"),
     descriptor(c"urn:mm:test:delay"),
     descriptor(c"urn:mm:test:sine"),
     descriptor(c"urn:mm:test:sidechain"),
     descriptor(c"urn:mm:test:clock"),
     descriptor(c"urn:mm:test:worker"),
+    descriptor(c"urn:mm:test:multi"),
+    descriptor(c"urn:mm:test:transpose"),
 ];
 
 /// # Safety
