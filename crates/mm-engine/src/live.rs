@@ -19,6 +19,7 @@ use std::time::Instant;
 use mm_graph::Compiled;
 use rtrb::{Consumer, Producer, RingBuffer};
 
+use crate::tape::{Tape, MAX_SHUTTLE, MAX_SPEED, MIN_SPEED};
 use crate::Stats;
 
 /// Play/pause state and the playhead, shared between threads.
@@ -53,6 +54,11 @@ pub struct Transport {
     latency: AtomicU64,
     run_start: AtomicU64,
     looped: AtomicBool,
+    // How fast the timeline plays, and the two ways of hearing it while the
+    // playhead is wound or dragged. Speeds are f64 bits.
+    speed: AtomicU64,
+    shuttle: AtomicU64,
+    scrub: AtomicU64,
 }
 
 /// A loop range in sample frames: `start` is included, `end` is not.
@@ -86,6 +92,9 @@ impl Transport {
             latency: AtomicU64::new(0),
             run_start: AtomicU64::new(0),
             looped: AtomicBool::new(false),
+            speed: AtomicU64::new(1.0f64.to_bits()),
+            shuttle: AtomicU64::new(0.0f64.to_bits()),
+            scrub: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -258,6 +267,60 @@ impl Transport {
     pub fn seek(&self, frame: u64) {
         self.position.store(frame, Ordering::Release);
     }
+
+    /// Play the timeline this many times as fast, pitch and all, within
+    /// [`MIN_SPEED`] to [`MAX_SPEED`]. 1 plays it untouched. While another
+    /// speed is in force [`position_at`](Self::position_at) is only
+    /// approximate, so don't record then.
+    pub fn set_speed(&self, speed: f64) {
+        let speed = if speed.is_finite() { speed } else { 1.0 };
+        self.speed.store(
+            speed.clamp(MIN_SPEED, MAX_SPEED).to_bits(),
+            Ordering::Release,
+        );
+    }
+    pub fn speed(&self) -> f64 {
+        f64::from_bits(self.speed.load(Ordering::Acquire))
+    }
+
+    /// Wind the playhead at this many times playing speed, backwards if
+    /// negative, sounding snippets of what passes, playing or not. 0 stops.
+    pub fn set_shuttle(&self, rate: f64) {
+        let rate = if rate.is_finite() { rate } else { 0.0 };
+        self.shuttle.store(
+            rate.clamp(-MAX_SHUTTLE, MAX_SHUTTLE).to_bits(),
+            Ordering::Release,
+        );
+    }
+    pub fn shuttle(&self) -> f64 {
+        f64::from_bits(self.shuttle.load(Ordering::Acquire))
+    }
+
+    /// Drag the playhead towards `frame`, sounding what it passes; it is silent
+    /// once there. `None` lets go.
+    pub fn set_scrub(&self, frame: Option<u64>) {
+        self.scrub.store(
+            frame.map_or(u64::MAX, |f| f.min(u64::MAX - 1)),
+            Ordering::Release,
+        );
+    }
+    pub fn scrub(&self) -> Option<u64> {
+        Some(self.scrub.load(Ordering::Acquire)).filter(|&f| f != u64::MAX)
+    }
+
+    /// Audio thread: move the playhead from `from`, unless a seek got there
+    /// first.
+    pub(crate) fn advance(&self, from: u64, to: u64) {
+        let _ = self
+            .position
+            .compare_exchange(from, to, Ordering::AcqRel, Ordering::Acquire);
+    }
+
+    /// Audio thread: the playhead went round the loop.
+    pub(crate) fn note_loop(&self) {
+        self.looped.store(true, Ordering::Relaxed);
+        self.loops.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 impl Default for Transport {
@@ -389,6 +452,8 @@ pub struct GraphPlayer {
     monitor_position: u64,
     /// Where the next block of the timeline starts if nothing moves it.
     next_position: Option<u64>,
+    tape: Tape,
+    jogging: bool,
     transport: Arc<Transport>,
     stats: Arc<Stats>,
     sample_rate: u32,
@@ -414,6 +479,8 @@ pub fn channel(
             monitor: None,
             monitor_position: 0,
             next_position: None,
+            tape: Tape::new(sample_rate),
+            jogging: false,
             transport: transport.clone(),
             stats,
             sample_rate,
@@ -438,7 +505,16 @@ impl GraphPlayer {
         self.monitor_mailbox
             .receive(&mut self.monitor, &mut self.retire);
 
+        let jog = self.transport.scrub().is_some() || self.transport.shuttle() != 0.0;
+        let started = !std::mem::replace(&mut self.jogging, jog && self.current.is_some());
         match (&mut self.current, self.transport.is_playing()) {
+            (Some(graph), _) if jog => {
+                self.next_position = None;
+                self.tape.stop();
+                self.transport.set_clock(t0, 0, 0);
+                let ch = self.channels;
+                self.tape.jog(graph, &self.transport, data, ch, started);
+            }
             (Some(graph), true) => {
                 let ch = self.channels;
                 let loop_range = self.transport.loop_range();
@@ -471,6 +547,22 @@ impl GraphPlayer {
                         Ordering::AcqRel,
                         Ordering::Acquire,
                     );
+                }
+                let speed = self.transport.speed();
+                if speed == 1.0 {
+                    self.tape.stop();
+                } else if done < frames {
+                    pos = self.tape.play(
+                        graph,
+                        &self.transport,
+                        &mut data[done * ch..],
+                        ch,
+                        pos,
+                        speed,
+                        loop_range,
+                        self.next_position != Some(first),
+                    );
+                    done = frames;
                 }
                 while done < frames {
                     let mut n = (frames - done).min(graph.max_block());
@@ -517,6 +609,7 @@ impl GraphPlayer {
                 );
             }
             _ => {
+                self.tape.stop();
                 self.next_position = None;
                 self.transport.set_clock(t0, 0, 0);
                 data.fill(0.0);

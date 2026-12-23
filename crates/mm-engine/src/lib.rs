@@ -11,6 +11,7 @@ pub mod live;
 pub mod rates;
 pub mod record;
 pub mod settings;
+mod tape;
 
 pub use backend::{open_with_settings, Backend, MakeGraph, Mock, System};
 pub use devices::{system_devices, AudioDevice, AudioDevices};
@@ -27,6 +28,7 @@ pub use record::{
 pub use settings::{
     choose_input, choose_output, settings_path, AudioActual, AudioSettings, AudioState, Choice,
 };
+pub use tape::{MAX_SHUTTLE, MAX_SPEED, MIN_SPEED};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
