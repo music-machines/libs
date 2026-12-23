@@ -846,7 +846,7 @@ impl Instance for Vst3 {
     }
 
     fn gui_events(&self) -> GuiEvents {
-        let params = self
+        let params: Vec<(u32, f64)> = self
             .handler
             .take_edits()
             .into_iter()
@@ -854,8 +854,9 @@ impl Instance for Vst3 {
             .collect();
         GuiEvents {
             resize: vst3_gui::take_resize(),
+            flush: !params.is_empty(),
             params,
-            ..GuiEvents::default()
+            closed: false,
         }
     }
 

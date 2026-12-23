@@ -19,6 +19,7 @@
 mod gui;
 #[cfg(unix)]
 mod lv2;
+mod lv2_ui;
 mod plugin;
 #[cfg(unix)]
 mod vst3;
@@ -369,6 +370,18 @@ pub fn lv2_bundle(dir: &std::path::Path, name: &str) -> std::io::Result<std::pat
             ports.join(",\n    ")
         );
     }
+    // The gain plugin's window.
+    let ui = "http://lv2plug.in/ns/extensions/ui#";
+    manifest += &format!(
+        "<{LV2_GAIN}> <{ui}ui> <{LV2_GAIN}:ui> .\n\
+         <{LV2_GAIN}:ui> a <{ui}X11UI> ; <{ui}binary> <{library}> ; rdfs:seeAlso <ui.ttl> .\n"
+    );
+    std::fs::write(
+        bundle.join("ui.ttl"),
+        format!(
+            "{PREFIXES}<{LV2_GAIN}:ui> lv2:requiredFeature <{ui}parent> , <{ui}idleInterface> .\n"
+        ),
+    )?;
     // Published bundles have such IRIs, which are not valid ones.
     described += "<urn:mm:test:preset#a#1> a rdfs:Resource .\n";
     std::fs::write(bundle.join("manifest.ttl"), manifest)?;

@@ -13,6 +13,7 @@ mod lv2;
 mod lv2_abi;
 mod lv2_audio;
 mod lv2_ttl;
+mod lv2_ui;
 mod runloop;
 mod vst3;
 mod vst3_audio;
