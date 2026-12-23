@@ -390,7 +390,9 @@ impl Instrument for Sampler {
                     }
                 }
             },
-            MidiMessage::ProgramChange { .. } => {}
+            MidiMessage::ProgramChange { .. }
+            | MidiMessage::ChannelPressure { .. }
+            | MidiMessage::PolyPressure { .. } => {}
         }
     }
 
