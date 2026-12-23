@@ -5,6 +5,7 @@
 //! - [`Compressor`], a stereo-linked feed-forward compressor
 //! - [`ChannelEq`], six filter bands in a row
 //! - [`Limiter`], a brickwall peak limiter without latency
+//! - [`PitchCorrector`], live pitch correction of one voice
 //! - [`LookaheadLimiter`], one that looks ahead, and the [`DelayLine`] it does it with
 //! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
 //! - [`Reverb`], a stereo reverb (Schroeder/Moorer style)
@@ -39,6 +40,7 @@ mod multiband;
 mod pan;
 mod reverb;
 mod spectrum;
+mod tune;
 
 pub use click::{click_sample, CLICK_SECS};
 pub use convolution::{
@@ -59,6 +61,7 @@ pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
 pub use spectrum::{band_edges, Spectrum, BANDS as SPECTRUM_BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB};
+pub use tune::{PitchCorrector, Tuning, ALL_NOTES, MAX_HZ as TUNE_MAX_HZ, MIN_HZ as TUNE_MIN_HZ};
 
 /// Phase-accumulating sine oscillator.
 pub struct Sine {
