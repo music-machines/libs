@@ -5,6 +5,7 @@
 //! - [`Compressor`], a stereo-linked feed-forward compressor
 //! - [`ChannelEq`], six filter bands in a row
 //! - [`Limiter`], a brickwall peak limiter without latency
+//! - [`Amp`] and [`Pedal`], amplifier, cabinet and effect pedal models
 //! - [`PitchCorrector`], live pitch correction of one voice
 //! - [`LookaheadLimiter`], one that looks ahead, and the [`DelayLine`] it does it with
 //! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
@@ -24,6 +25,7 @@
 //! build them off the audio thread. Everything after that, including changing
 //! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
 
+mod amp;
 mod click;
 mod convolution;
 mod deesser;
@@ -61,6 +63,7 @@ pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
 pub use spectrum::{band_edges, Spectrum, BANDS as SPECTRUM_BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB};
+pub use amp::{Amp, AmpModel, AmpSettings, CabModel, Pedal, PedalKind, PedalSettings};
 pub use tune::{PitchCorrector, Tuning, ALL_NOTES, MAX_HZ as TUNE_MAX_HZ, MIN_HZ as TUNE_MIN_HZ};
 
 /// Phase-accumulating sine oscillator.
