@@ -56,8 +56,14 @@ impl VoiceStreams {
                     };
                     let step = f64::from(read.step).clamp(0.0, 64.0);
                     let n = ((ahead as f64 * step) as u64).min(MOST_AHEAD);
-                    let mut ranges = Vec::with_capacity(2);
+                    let mut ranges = Vec::with_capacity(3);
                     let end = read.at.saturating_add(n);
+                    // A crossfade near the loop's end reads from before its start.
+                    if let Some((start, stop)) = read.loop_range {
+                        if read.crossfade > 0 && end > stop.saturating_sub(read.crossfade) {
+                            ranges.push(start.saturating_sub(read.crossfade)..start);
+                        }
+                    }
                     match read.loop_range {
                         Some((start, stop)) if end > stop && stop > start => {
                             ranges.push(read.at.min(stop)..stop);
@@ -102,6 +108,7 @@ mod tests {
                 at: 20 * PAGE_FRAMES - 10,
                 step: 2.0,
                 loop_range: Some((5 * PAGE_FRAMES, 20 * PAGE_FRAMES)),
+                crossfade: 0,
             },
         );
         streams.service(PAGE_FRAMES);

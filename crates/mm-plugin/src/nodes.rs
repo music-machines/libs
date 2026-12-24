@@ -94,6 +94,14 @@ impl Instrument for PluginInstrument {
                 let v = (i32::from(value) + 8192).clamp(0, 16383) as u16;
                 PluginEvent::Midi([0xe0 | channel, (v & 0x7f) as u8, (v >> 7) as u8])
             }
+            MidiMessage::ChannelPressure { channel, value } => {
+                PluginEvent::Midi([0xd0 | channel, value, 0])
+            }
+            MidiMessage::PolyPressure {
+                channel,
+                key,
+                value,
+            } => PluginEvent::Midi([0xa0 | channel, key, value]),
         };
         self.processor.push_event(0, event);
     }

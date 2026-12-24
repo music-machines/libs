@@ -307,7 +307,9 @@ impl Instrument for Synth {
                     }
                 }
             },
-            MidiMessage::ProgramChange { .. } => {}
+            MidiMessage::ProgramChange { .. }
+            | MidiMessage::ChannelPressure { .. }
+            | MidiMessage::PolyPressure { .. } => {}
         }
     }
 

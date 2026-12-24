@@ -4,7 +4,7 @@ use std::sync::Arc;
 use common::*;
 use mm_core::{AudioClip, VoiceFeed};
 use mm_midi::{Instrument, MidiMessage};
-use mm_synth::{Sampler, SamplerParams, Zone};
+use mm_synth::{AdsrParams, Sampler, SamplerParams, Zone, ZoneFilter, ZoneFilterKind, ZoneLfo};
 
 /// One second of a pure tone at `freq`, stereo.
 fn sine(freq: f32, rate: u32, seconds: f32) -> Arc<AudioClip> {
@@ -253,4 +253,196 @@ fn a_streamed_voice_says_where_it_is() {
     assert_eq!((read[0].stream, read[0].at, read[0].step), (3, 1920, 2.0));
     kill(&mut s);
     assert_eq!(feed.reads().count(), 0);
+}
+
+/// The biggest jump between neighbouring samples, which a click raises.
+fn biggest_step(x: &[f32]) -> f32 {
+    x.windows(2).fold(0.0, |m, w| m.max((w[1] - w[0]).abs()))
+}
+
+/// A loop of a 100 Hz sine that ends a third of a cycle off where it started.
+fn uneven_loop(crossfade: usize) -> Zone {
+    let mut zone = Zone::new(sine(100.0, SR, 1.0), 60);
+    zone.loop_range = Some((9_600, 9_600 + 10 * 480 + 160));
+    zone.crossfade = crossfade;
+    zone
+}
+
+fn play_zone(zone: Zone, key: u8, frames: usize) -> AudioClip {
+    render(sampler(vec![zone]), vec![on(0, key, 127)], frames, 256)
+}
+
+#[test]
+fn a_crossfade_takes_the_click_out_of_an_uneven_loop() {
+    let clicked = play_zone(uneven_loop(0), 60, 48_000);
+    let faded = play_zone(uneven_loop(2_400), 60, 48_000);
+    // Past the attack; a 100 Hz sine moves at most about 0.007 a sample here.
+    let (a, b) = (
+        biggest_step(&clicked.l[1_000..]),
+        biggest_step(&faded.l[1_000..]),
+    );
+    assert!(a > 0.1, "{a}");
+    assert!(b < 0.01, "{b}");
+    // Before the fade begins the two are the same.
+    assert_eq!(clicked.l[..9_600], faded.l[..9_600]);
+}
+
+#[test]
+fn a_crossfade_longer_than_it_can_be_is_cut_short() {
+    let mut zone = uneven_loop(1_000_000);
+    zone.loop_range = Some((100, 9_700));
+    let out = play_zone(zone, 60, 48_000);
+    assert!(out.l.iter().all(|v| v.is_finite()));
+    assert!(rms(&out.l[20_000..]) > 0.05);
+}
+
+#[test]
+fn a_streamed_loop_crossfades_like_one_in_memory() {
+    let zone = uneven_loop(2_400);
+    let head = Arc::new(AudioClip {
+        sample_rate: SR,
+        l: zone.sample.l[..500].to_vec(),
+        r: zone.sample.r[..500].to_vec(),
+    });
+    let mut streamed = Zone::new(head, 60).streamed(zone.sample.clone(), 0);
+    streamed.loop_range = zone.loop_range;
+    streamed.crossfade = zone.crossfade;
+    let feed = Arc::new(VoiceFeed::new(16));
+    let mut s = sampler(vec![streamed]).with_feed(feed.clone());
+    s.event(MidiMessage::NoteOn {
+        channel: 0,
+        key: 60,
+        velocity: 127,
+    });
+    let (mut l, mut r) = (vec![0.0; 48_000], vec![0.0; 48_000]);
+    s.render(&mut l, &mut r);
+    assert_eq!(l, play_zone(zone, 60, 48_000).l);
+    let read = feed.reads().next().unwrap();
+    assert_eq!(read.crossfade, 2_400);
+}
+
+fn low_pass(cutoff_hz: f32) -> ZoneFilter {
+    ZoneFilter {
+        kind: ZoneFilterKind::LowPass,
+        cutoff_hz,
+        resonance: 0.0,
+        key_track: 0.0,
+        velocity_octaves: 0.0,
+        env_octaves: 0.0,
+        env: AdsrParams::new(0.001, 0.0, 1.0, 0.1),
+    }
+}
+
+/// A 4 kHz tone through `filter`, against the same tone unfiltered.
+fn through(filter: ZoneFilter, velocity: u8, from: usize) -> f32 {
+    let mut zone = Zone::new(sine(4_000.0, SR, 2.0), 60);
+    let hit = |zone: Zone| render(sampler(vec![zone]), vec![on(0, 60, velocity)], 48_000, 256);
+    let open = hit(zone.clone());
+    zone.filter = Some(filter);
+    let shut = hit(zone);
+    rms(&shut.l[from..from + 4_800]) / rms(&open.l[from..from + 4_800])
+}
+
+#[test]
+fn a_zone_filters_its_own_voices() {
+    assert!(through(low_pass(500.0), 127, 4_800) < 0.03);
+    assert!(through(low_pass(18_000.0), 127, 4_800) > 0.9);
+    let high = ZoneFilter {
+        kind: ZoneFilterKind::HighPass,
+        ..low_pass(500.0)
+    };
+    assert!(through(high, 127, 4_800) > 0.9);
+    // A soft hit is darker.
+    let by_velocity = ZoneFilter {
+        velocity_octaves: 5.0,
+        ..low_pass(8_000.0)
+    };
+    assert!(through(by_velocity, 127, 4_800) > 0.8);
+    assert!(through(by_velocity, 20, 4_800) < 0.05);
+    // The envelope opens the filter and lets it close again.
+    let swept = ZoneFilter {
+        env_octaves: 5.0,
+        env: AdsrParams::new(0.001, 0.2, 0.0, 0.1),
+        ..low_pass(300.0)
+    };
+    let (early, late) = (through(swept, 127, 480), through(swept, 127, 40_000));
+    assert!(early > 0.15, "{early}");
+    assert!(late < 0.02, "{late}");
+}
+
+#[test]
+fn a_zone_lfo_shakes_pitch_level_and_cutoff() {
+    let mut zone = Zone::new(sine(1_000.0, SR, 3.0), 60);
+    zone.lfo = Some(ZoneLfo {
+        rate_hz: 2.0,
+        tremolo: 1.0,
+        ..ZoneLfo::default()
+    });
+    let x = play_zone(zone.clone(), 60, 48_000);
+    // A quarter of the way through a cycle it is full, three quarters silent.
+    assert!(rms(&x.l[5_500..6_500]) > 0.2);
+    assert!(rms(&x.l[17_500..18_500]) < 0.03);
+    zone.lfo = Some(ZoneLfo {
+        rate_hz: 2.0,
+        pitch_cents: 1_200.0,
+        ..ZoneLfo::default()
+    });
+    let x = play_zone(zone.clone(), 60, 48_000);
+    assert!(zero_cross_hz(&x.l, 5_500, 6_500) > 1_900.0);
+    assert!(zero_cross_hz(&x.l, 17_000, 19_000) < 600.0);
+    zone.filter = Some(low_pass(1_000.0));
+    zone.lfo = Some(ZoneLfo {
+        rate_hz: 2.0,
+        filter_octaves: 4.0,
+        ..ZoneLfo::default()
+    });
+    let x = play_zone(zone, 60, 48_000);
+    assert!(rms(&x.l[5_500..6_500]) > rms(&x.l[17_500..18_500]) * 20.0);
+}
+
+#[test]
+fn an_exclusive_class_cuts_its_own_and_a_zone_may_have_its_own_envelope() {
+    let tone = |freq, key: u8, exclusive| {
+        let mut zone = Zone::new(sine(freq, SR, 2.0), key).keys(key, key);
+        zone.exclusive = exclusive;
+        zone
+    };
+    let zones = || {
+        vec![
+            tone(500.0, 60, 1),
+            tone(2_000.0, 61, 1),
+            tone(3_000.0, 62, 0),
+        ]
+    };
+    let events = vec![on(0, 60, 100), on(0, 62, 100), on(12_000, 61, 100)];
+    let x = render(sampler(zones()), events, 24_000, 256);
+    assert!(common::tone(&x.l, 2_000, 11_000, 500.0) > 0.1);
+    assert!(common::tone(&x.l, 13_000, 23_000, 500.0) < 0.001);
+    assert!(common::tone(&x.l, 13_000, 23_000, 3_000.0) > 0.1);
+
+    let mut slow = tone(500.0, 60, 0);
+    slow.amp = Some(AdsrParams::new(0.5, 0.0, 1.0, 0.1));
+    let x = play_zone(slow, 60, 48_000);
+    assert!(rms(&x.l[0..2_400]) < rms(&x.l[30_000..32_400]) * 0.15);
+}
+
+#[test]
+fn shaped_zones_do_not_depend_on_block_size() {
+    let mut zone = uneven_loop(2_400);
+    zone.filter = Some(ZoneFilter {
+        env_octaves: 3.0,
+        env: AdsrParams::new(0.01, 0.2, 0.3, 0.1),
+        ..low_pass(400.0)
+    });
+    zone.lfo = Some(ZoneLfo {
+        rate_hz: 5.0,
+        pitch_cents: 30.0,
+        filter_octaves: 1.0,
+        tremolo: 0.3,
+        fade_in: 0.2,
+    });
+    let events = vec![on(100, 60, 90), on(7_001, 67, 70), off(20_000, 60)];
+    let a = render(sampler(vec![zone.clone()]), events.clone(), 36_000, 1024);
+    let b = render(sampler(vec![zone]), events, 36_000, 37);
+    assert_eq!(a.l, b.l);
 }

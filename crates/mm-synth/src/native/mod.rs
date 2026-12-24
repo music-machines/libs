@@ -6,9 +6,15 @@
 //! a copy of a fixed array and never allocates. Hosts save values by the
 //! parameter's `id`, which stays the same when parameters are added.
 
+mod clav;
 mod factory;
+mod keys;
+mod organ;
 mod prism;
 mod svf;
+mod tine;
+
+pub(crate) use svf::{Mode, Svf, SvfCoefs};
 
 use mm_midi::Instrument;
 
@@ -134,15 +140,24 @@ impl ParamSpec {
 pub enum NativeKind {
     /// The wavetable and FM synthesizer.
     Prism,
+    /// An electric piano of struck tines.
+    TinePiano,
+    /// A struck-string keyboard with pickups.
+    Clav,
+    /// A tonewheel organ with drawbars and a rotary speaker.
+    Organ,
 }
 
 impl NativeKind {
-    pub const ALL: [Self; 1] = [Self::Prism];
+    pub const ALL: [Self; 4] = [Self::Prism, Self::TinePiano, Self::Clav, Self::Organ];
 
     /// The parameters, in [`Patch`] order.
     pub fn params(self) -> &'static [ParamSpec] {
         match self {
             Self::Prism => prism::params(),
+            Self::TinePiano => &tine::PARAMS,
+            Self::Clav => &clav::PARAMS,
+            Self::Organ => &organ::PARAMS,
         }
     }
 
@@ -175,6 +190,9 @@ impl NativeKind {
     pub fn build(self, patch: &Patch, sample_rate: u32) -> Box<dyn NativeInstrument> {
         match self {
             Self::Prism => Box::new(Prism::new(patch, sample_rate)),
+            Self::TinePiano => Box::new(tine::TinePiano::new(patch, sample_rate)),
+            Self::Clav => Box::new(clav::Clav::new(patch, sample_rate)),
+            Self::Organ => Box::new(organ::Organ::new(patch, sample_rate)),
         }
     }
 }
