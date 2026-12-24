@@ -119,6 +119,29 @@ fn prism_never_allocates() {
 }
 
 #[test]
+fn the_keyboards_never_allocate() {
+    use mm_synth::{factory_presets, NativeKind};
+    for kind in [NativeKind::TinePiano, NativeKind::Clav, NativeKind::Organ] {
+        for preset in factory_presets(kind) {
+            let patch = kind.patch(preset.values.iter().copied());
+            let mut s = kind.build(&patch, SR);
+            drive(s.as_mut());
+            assert_eq!(
+                mm_testing::count_allocations(|| {
+                    drive(s.as_mut());
+                    s.set_patch(&kind.defaults());
+                    s.set_frame(999);
+                    drive(s.as_mut());
+                }),
+                0,
+                "{}",
+                preset.name
+            );
+        }
+    }
+}
+
+#[test]
 fn sampler_never_allocates() {
     let l: Vec<f32> = (0..20_000).map(|i| (i as f32 * 0.05).sin()).collect();
     let clip = Arc::new(AudioClip {
