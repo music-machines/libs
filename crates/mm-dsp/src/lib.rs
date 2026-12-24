@@ -44,6 +44,7 @@ mod reverb;
 mod spectrum;
 mod tune;
 
+pub use amp::{Amp, AmpModel, AmpSettings, CabModel, Pedal, PedalKind, PedalSettings};
 pub use click::{click_sample, CLICK_SECS};
 pub use convolution::{
     normalising_gain as ir_normalising_gain, ConvolutionReverb, Convolver, MAX_IR_FRAMES,
@@ -63,7 +64,6 @@ pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
 pub use reverb::Reverb;
 pub use spectrum::{band_edges, Spectrum, BANDS as SPECTRUM_BANDS, FLOOR_DB as SPECTRUM_FLOOR_DB};
-pub use amp::{Amp, AmpModel, AmpSettings, CabModel, Pedal, PedalKind, PedalSettings};
 pub use tune::{PitchCorrector, Tuning, ALL_NOTES, MAX_HZ as TUNE_MAX_HZ, MIN_HZ as TUNE_MIN_HZ};
 
 /// Phase-accumulating sine oscillator.

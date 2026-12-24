@@ -105,7 +105,10 @@ impl Oversampler {
     }
 
     fn reset(&mut self) {
-        self.up.iter_mut().chain(&mut self.down).for_each(Biquad::reset);
+        self.up
+            .iter_mut()
+            .chain(&mut self.down)
+            .for_each(Biquad::reset);
     }
 
     #[inline]
@@ -351,7 +354,7 @@ impl Amp {
         let (stages, g, bias) = (self.stages, self.stage_gain, self.bias);
         let output = self.output;
         let cab = self.settings.cab != CabModel::Direct;
-        let mut run = |c: &mut AmpChannel, x: f32| {
+        let run = |c: &mut AmpChannel, x: f32| {
             let x = if x.is_finite() { x } else { 0.0 };
             let x = c.push.tick(c.tight.tick(x));
             let couple = &mut c.couple;
@@ -460,7 +463,12 @@ impl Pedal {
             PedalKind::Tape => (
                 f(FilterKind::HighShelf, 4_000.0, 0.7, 4.0),
                 [
-                    f(FilterKind::HighShelf, 4_000.0, 0.7, -4.0 - 6.0 * (1.0 - tone)),
+                    f(
+                        FilterKind::HighShelf,
+                        4_000.0,
+                        0.7,
+                        -4.0 - 6.0 * (1.0 - tone),
+                    ),
                     f(FilterKind::Peak, 90.0, 0.8, 2.0),
                 ],
                 gain(18.0 * drive),
@@ -469,7 +477,10 @@ impl Pedal {
         };
         for c in &mut self.channels {
             c.before.retune(&before);
-            c.after.iter_mut().zip(&after).for_each(|(x, y)| x.retune(y));
+            c.after
+                .iter_mut()
+                .zip(&after)
+                .for_each(|(x, y)| x.retune(y));
         }
         self.drive = amount;
         self.output = gain(s.level_db);
@@ -652,7 +663,11 @@ mod tests {
         let x = sine(9_000.0, 0.5, 9_600);
         let mut p = pedal(PedalKind::Overdrive, 1.0, 1.0, 1.0);
         let y: Vec<f32> = x.iter().map(|&v| p.tick(v, v).0).collect();
-        assert!(at(&y, 21_000.0) < 0.03 * at(&y, 9_000.0), "{}", at(&y, 21_000.0));
+        assert!(
+            at(&y, 21_000.0) < 0.03 * at(&y, 9_000.0),
+            "{}",
+            at(&y, 21_000.0)
+        );
     }
 
     #[test]
@@ -661,12 +676,19 @@ mod tests {
         for kind in PEDALS {
             let mut p = pedal(kind, 0.7, 0.5, 1.0);
             let y: Vec<f32> = x.iter().map(|&v| p.tick(v, v).0).collect();
-            assert!(rms(&y) > 0.05 && y.iter().all(|v| v.abs() < 3.0), "{kind:?}");
+            assert!(
+                rms(&y) > 0.05 && y.iter().all(|v| v.abs() < 3.0),
+                "{kind:?}"
+            );
             let away: f32 = at(&y, 660.0) + at(&y, 1_100.0) + at(&y, 440.0);
             assert!(away > 0.002, "{kind:?} {away}");
             let mut p = pedal(kind, 0.7, 0.5, 0.0);
             let y: Vec<f32> = x.iter().map(|&v| p.tick(v, v).0).collect();
-            assert!((at(&y, 220.0) - 0.3).abs() < 0.005, "{kind:?} {}", at(&y, 220.0));
+            assert!(
+                (at(&y, 220.0) - 0.3).abs() < 0.005,
+                "{kind:?} {}",
+                at(&y, 220.0)
+            );
         }
     }
 
