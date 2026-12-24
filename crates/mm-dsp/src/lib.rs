@@ -37,6 +37,7 @@ mod gate;
 mod limiter;
 mod lookahead;
 mod loudness;
+mod mastering;
 mod modulation;
 mod multiband;
 mod pan;
@@ -59,6 +60,10 @@ pub use gate::Gate;
 pub use limiter::Limiter;
 pub use lookahead::{DelayLine, LookaheadLimiter};
 pub use loudness::{normalising_gain_db, Loudness, Measurement};
+pub use mastering::{
+    analyse, fit_equalisers, propose, tone_centres, tone_change, CompressorSettings,
+    LimiterSettings, MasteringTarget, Profile, Proposal, ToneChange, ToneTarget, TONE_BANDS,
+};
 pub use modulation::{Chorus, Flanger, Phaser};
 pub use multiband::{BandSettings, Multiband, MULTIBAND_BANDS};
 pub use pan::{balance_gains, Panner};
