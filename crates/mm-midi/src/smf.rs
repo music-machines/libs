@@ -257,6 +257,12 @@ impl Smf {
                     let v = (value as i32 + 8192).clamp(0, 16383) as u16;
                     vec![0xe0 | channel, (v & 0x7f) as u8, (v >> 7) as u8]
                 }
+                MidiMessage::ChannelPressure { channel, value } => vec![0xd0 | channel, value],
+                MidiMessage::PolyPressure {
+                    channel,
+                    key,
+                    value,
+                } => vec![0xa0 | channel, key, value],
             };
             events.push((e.tick, 1, bytes));
         }
@@ -392,8 +398,15 @@ fn parse_track<'a>(
                         ));
                     }
                     0xa => {
-                        data7(&mut r)?;
-                        data7(&mut r)?;
+                        let (key, value) = (data7(&mut r)?, data7(&mut r)?);
+                        out.push((
+                            tick,
+                            MidiMessage::PolyPressure {
+                                channel,
+                                key,
+                                value,
+                            },
+                        ));
                     }
                     0xb => {
                         let (controller, value) = (data7(&mut r)?, data7(&mut r)?);
@@ -411,7 +424,8 @@ fn parse_track<'a>(
                         out.push((tick, MidiMessage::ProgramChange { channel, program }));
                     }
                     0xd => {
-                        data7(&mut r)?;
+                        let value = data7(&mut r)?;
+                        out.push((tick, MidiMessage::ChannelPressure { channel, value }));
                     }
                     _ => {
                         let (lo, hi) = (data7(&mut r)? as i16, data7(&mut r)? as i16);
@@ -523,6 +537,21 @@ mod tests {
             MidiMessage::ProgramChange {
                 channel: 3,
                 program: 5,
+            },
+        );
+        clip.push(
+            300,
+            MidiMessage::ChannelPressure {
+                channel: 3,
+                value: 77,
+            },
+        );
+        clip.push(
+            400,
+            MidiMessage::PolyPressure {
+                channel: 3,
+                key: 72,
+                value: 55,
             },
         );
         clip.length_ticks = 2000;

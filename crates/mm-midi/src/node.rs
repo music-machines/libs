@@ -162,6 +162,7 @@ impl<I: Instrument> MidiNode<I> {
                 MidiMessage::ControlChange { .. }
                     | MidiMessage::PitchBend { .. }
                     | MidiMessage::ProgramChange { .. }
+                    | MidiMessage::ChannelPressure { .. }
             ) {
                 self.instrument.scheduled(position, e.msg);
             }
