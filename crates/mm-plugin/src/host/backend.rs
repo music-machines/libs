@@ -3,9 +3,9 @@
 
 use std::sync::Arc;
 
-use anyhow::Result;
+use anyhow::{bail, Result};
 
-use crate::types::{ParamInfo, PluginInfo, Transport};
+use crate::types::{GuiSize, ParamInfo, PluginInfo, Transport};
 
 /// A loaded plugin, as the main thread uses it.
 pub(crate) trait Instance: Send + Sync {
@@ -35,8 +35,37 @@ pub(crate) trait Instance: Send + Sync {
     }
     /// Whether the latency or tail has changed since the last call.
     fn take_timing_change(&self) -> bool;
+    /// Put the plugin's window inside the X11 window `parent` and show it.
+    /// All the window calls are on the main thread.
+    fn gui_open(&self, _parent: u64) -> Result<GuiSize> {
+        bail!("this plugin has no window")
+    }
+    /// The parent has been resized; returns the size the plugin took.
+    fn gui_resize(&self, _width: u32, _height: u32) -> Result<GuiSize> {
+        bail!("this plugin's window cannot be resized")
+    }
+    fn gui_close(&self) {}
+    /// Called every few milliseconds while the window is open, for the
+    /// plugin's timers and file descriptors.
+    fn gui_idle(&self) {}
+    /// What the window has done since the last call.
+    fn gui_events(&self) -> GuiEvents {
+        GuiEvents::default()
+    }
     /// The audio side. Called once, on the audio thread.
     fn processor(self: Arc<Self>, max_block: usize, sample_rate: f64) -> Box<dyn Processor>;
+}
+
+/// What a plugin's window has done.
+#[derive(Default)]
+pub(crate) struct GuiEvents {
+    /// The size it wants its parent to be.
+    pub resize: Option<GuiSize>,
+    pub closed: bool,
+    /// Parameters moved in the window that the audio side has yet to hear of.
+    pub params: Vec<(u32, f64)>,
+    /// The plugin wants its parameter events exchanged soon.
+    pub flush: bool,
 }
 
 /// The audio side of a plugin, used by one thread. Events are queued for the

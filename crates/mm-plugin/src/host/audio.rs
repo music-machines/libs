@@ -1,7 +1,7 @@
 //! The host process's audio thread: takes blocks from shared memory and runs
 //! them through the plugin.
 
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,6 +19,8 @@ struct Pending {
     queue: Mutex<Vec<(u32, f64)>>,
     requested: AtomicU64,
     applied: AtomicU64,
+    /// The plugin wants a parameter flush.
+    flush: AtomicBool,
     /// One of the states below, moved on by both threads.
     control: AtomicU32,
 }
@@ -78,6 +80,13 @@ impl AudioHandle {
         self.ask(PRIME, PRIMED)?;
         self.resume();
         Ok(())
+    }
+
+    /// Have the audio thread exchange parameter events with the plugin even
+    /// if no audio is flowing.
+    pub fn flush(&self) {
+        self.pending.flush.store(true, Ordering::Release);
+        shm::wake(&self.shm.header().doorbell);
     }
 
     /// Hand a parameter change to the audio thread and wait for it to arrive.
@@ -221,7 +230,8 @@ impl Runner {
                 shm::wake(&header.done_bell);
                 continue;
             }
-            if self.has_pending() {
+            let asked = self.pending.flush.swap(false, Ordering::AcqRel);
+            if asked || self.has_pending() {
                 self.flush();
                 continue;
             }

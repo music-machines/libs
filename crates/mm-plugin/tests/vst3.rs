@@ -11,8 +11,8 @@ use mm_plugin::{
     Transport,
 };
 use mm_plugin_test::{
-    DELAY_FRAMES, VST3_CLOCK, VST3_DELAY, VST3_GAIN, VST3_KEY, VST3_LATE, VST3_MULTI, VST3_PORTS,
-    VST3_SINE, VST3_TRANSPOSE,
+    DELAY_FRAMES, GUI_GAIN, GUI_REFUSED_PARENT, GUI_SIZE, GUI_WIDTH, VST3_CLOCK, VST3_DELAY,
+    VST3_GAIN, VST3_KEY, VST3_LATE, VST3_MULTI, VST3_PORTS, VST3_SINE, VST3_TRANSPOSE,
 };
 use mm_testdir::TestDir;
 
@@ -319,4 +319,43 @@ fn crashes_and_hangs_bypass_the_plugin() {
         pump_until(&processor, |out| all(out, 0.5));
         assert!(plugin.params().is_err());
     }
+}
+
+/// The view here is the test plugin's pretence of one: nothing is shown, and
+/// the parent is only a number.
+#[test]
+fn a_view_is_embedded_resized_heard_and_closed() {
+    let bundle = Bundle::new("gui");
+    let plugin = bundle.load(VST3_GAIN, &Config::offline(RATE, BLOCK));
+    assert!(plugin.info().gui);
+    assert!(plugin.resize_gui(10, 10).is_err(), "not open yet");
+    let processor = plugin.processor();
+
+    let size = plugin.open_gui(4242).unwrap();
+    assert_eq!((size.width, size.height), GUI_SIZE);
+    assert!(size.resizable);
+    // The timer and descriptor ran: the view asks for a width that depends on
+    // its parent, and has moved the gain.
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let asked = loop {
+        if let Some(asked) = plugin.poll_gui().unwrap().resize {
+            break asked;
+        }
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(asked.width, GUI_WIDTH + 42);
+    assert!(run(&processor, 1.0).iter().all(|&s| s == GUI_GAIN as f32));
+    assert_eq!(param(&plugin, "Gain").value, GUI_GAIN / 2.0);
+
+    let size = plugin.resize_gui(457, 300).unwrap();
+    assert_eq!((size.width, size.height), (450, 300));
+    plugin.close_gui().unwrap();
+    assert!(!plugin.poll_gui().unwrap().open);
+    assert!(plugin.open_gui(GUI_REFUSED_PARENT).is_err());
+    plugin.open_gui(7).unwrap();
+    plugin.close_gui().unwrap();
+
+    let none = bundle.load(VST3_SINE, &Config::offline(RATE, BLOCK));
+    assert!(none.open_gui(1).is_err());
 }

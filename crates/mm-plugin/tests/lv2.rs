@@ -10,7 +10,8 @@ use mm_plugin::{
     find_plugin_files, scan_files, Config, Plugin, PluginEvent, PluginProcessor, Status, Transport,
 };
 use mm_plugin_test::{
-    LV2_CLOCK, LV2_DELAY, LV2_GAIN, LV2_MULTI, LV2_SIDECHAIN, LV2_SINE, LV2_TRANSPOSE, LV2_WORKER,
+    GUI_CLOSING_PARENT, GUI_GAIN, GUI_REFUSED_PARENT, GUI_SIZE, GUI_WIDTH, LV2_CLOCK, LV2_DELAY,
+    LV2_GAIN, LV2_MULTI, LV2_SIDECHAIN, LV2_SINE, LV2_TRANSPOSE, LV2_WORKER,
 };
 use mm_testdir::TestDir;
 
@@ -314,4 +315,49 @@ fn a_plugin_with_nothing_to_save_still_restores_its_ports() {
     second.load_state(&saved).unwrap();
     assert_eq!(param(&second, "Gain").value, 0.25);
     assert!(all(&block(&second.processor(), 1.0), 0.25));
+}
+
+/// The window here is the test plugin's pretence of one: nothing is shown, and
+/// the parent is only a number.
+#[test]
+fn a_window_is_embedded_resized_heard_and_closed() {
+    let bundle = Bundle::new("gui");
+    let plugin = bundle.load(LV2_GAIN, &Config::offline(RATE, BLOCK));
+    assert!(plugin.info().gui);
+    assert!(plugin.resize_gui(10, 10).is_err(), "not open yet");
+    let processor = plugin.processor();
+
+    let size = plugin.open_gui(4242).unwrap();
+    assert_eq!((size.width, size.height), GUI_SIZE);
+    assert!(size.resizable);
+    // Told the gain, the window turns it down and asks for a width that
+    // depends on its parent.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    let poll = |done: &mut dyn FnMut(mm_plugin::GuiState) -> bool| {
+        while !done(plugin.poll_gui().unwrap()) {
+            assert!(std::time::Instant::now() < deadline, "timed out");
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    };
+    let mut asked = 0;
+    poll(&mut |state| {
+        asked = state.resize.map_or(0, |size| size.width);
+        asked != 0
+    });
+    assert_eq!(asked, GUI_WIDTH + 42);
+    assert!(block(&processor, 1.0).iter().all(|&s| s == GUI_GAIN as f32));
+    assert_eq!(param(&plugin, "Gain").value, GUI_GAIN);
+
+    let size = plugin.resize_gui(457, 300).unwrap();
+    assert_eq!((size.width, size.height), (450, 300));
+    plugin.close_gui().unwrap();
+    assert!(!plugin.poll_gui().unwrap().open);
+    assert!(plugin.open_gui(GUI_REFUSED_PARENT).is_err());
+    plugin.open_gui(GUI_CLOSING_PARENT).unwrap();
+    poll(&mut |state| state.closed);
+    plugin.open_gui(7).unwrap();
+
+    let none = bundle.load(LV2_SINE, &Config::offline(RATE, BLOCK));
+    assert!(!none.info().gui);
+    assert!(none.open_gui(1).is_err());
 }

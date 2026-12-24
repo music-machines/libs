@@ -108,6 +108,39 @@ Clones of a `PluginProcessor` continue one stream, so you can rebuild a render
 graph without restarting the plugin. Only one thread may process at a time.
 Drop the last clone off the audio thread.
 
+## Windows
+
+A plugin's own window can be shown inside an X11 window of yours (on Wayland,
+one of an XWayland client). The plugin still runs in its process and draws there.
+
+```rust,ignore
+if plugin.info().gui {
+    let size = plugin.open_gui(x11_window_id)?; // make your window this large
+    // Every few tens of milliseconds:
+    let state = plugin.poll_gui()?;
+    // `state.resize`: the plugin wants another size. `state.closed`: it shut.
+    // `resize_gui` when the user resizes (`size.resizable`), then `close_gui`.
+}
+```
+
+What the window changes reaches the sound and `params` at once. Ask for `params`
+and `save_state` to keep it.
+
+| Format | Window | What the host offers it |
+|---|---|---|
+| CLAP | `clap.gui`, embedded X11 | `gui`, `timer-support`, `posix-fd-support`, `params` flush |
+| VST3 | `IPlugView`, `X11EmbedWindowID` | `IPlugFrame`, `IRunLoop` |
+| LV2 | `ui:X11UI` | `ui:parent`, `ui:resize`, `ui:idleInterface`, `urid`, `options`, `log` |
+
+- `gui` in `PluginInfo` is exact for CLAP and LV2. VST3 only tells by making the
+  view, so there it means the plugin has a controller, and `open_gui` may refuse.
+- Gtk and Qt LV2 UIs are not shown, and floating CLAP windows are not used.
+- An LV2 UI speaks to its plugin through control ports only: no `instance-access`,
+  `data-access` or atom messages, so choosing files in one does nothing.
+- The tests use windows that draw nothing, given a made-up parent id. That a real
+  plugin's window appears, paints, takes input and resizes in yours can only be
+  checked by eye on a desktop.
+
 ## LV2
 
 No system library is needed: the host reads a bundle's Turtle files itself and
@@ -125,7 +158,7 @@ loads the plugin.
 - Offline, the worker's jobs finish before the next block, so renders repeat.
 - Allowances for plugins as published: Turtle is read leniently, plugins are
   given zeroed memory (on glibc) as some never clear theirs, and Qt-based ones
-  are told to draw nowhere.
+  are told to draw nowhere when there is no window to draw in.
 - Not supported: presets, `patch:` parameters (such as file paths), old event
   ports, default state, and tails (LV2 does not say).
 
@@ -133,8 +166,8 @@ loads the plugin.
 
 - Linux is the only system tested. It builds on other Unixes, with polling in
   place of futexes, and only its data types exist elsewhere.
-- No plugin windows. Parameter changes a plugin makes itself are seen the next
-  time you ask for `params`.
+- Plugin windows need X11. Parameter changes a plugin makes itself are seen the
+  next time you ask for `params`.
 - No loop points or recording state in the transport, and no modulation or note
   expression.
 - Audio is stereo on each port: a mono input gets the average. A CLAP plugin's
@@ -146,4 +179,4 @@ loads the plugin.
 - The host asks for `SCHED_FIFO` and carries on without it if refused, which can
   show up as late blocks on a busy system. See `PluginProcessor::late_blocks`.
 - Restarts are at most one every 50 ms.
-- No host `timer-support`, `posix-fd-support` or `thread-pool`.
+- No host `thread-pool`.

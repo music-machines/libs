@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use anyhow::{bail, Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::types::{OutputPort, ParamInfo, PluginInfo, MAX_AUX_OUTPUTS};
+use crate::types::{GuiSize, OutputPort, ParamInfo, PluginInfo, MAX_AUX_OUTPUTS};
 
-use super::backend::{Instance, Processor};
+use super::backend::{GuiEvents, Instance, Processor};
 use super::lv2_abi::*;
 use super::lv2_audio::Lv2Processor;
 use super::lv2_ttl::{iri_path, Bundle, Graph, Value, ATOM, LV2, RDFS_LABEL};
+use super::lv2_ui;
 
 const ATOM_PORT: &str = "http://lv2plug.in/ns/ext/atom#AtomPort";
 const MIDI_EVENT: &str = "http://lv2plug.in/ns/ext/midi#MidiEvent";
@@ -274,6 +275,9 @@ pub(crate) struct Lv2 {
     pub(super) offline: bool,
     pub(super) sample_rate: f64,
     info: PluginInfo,
+    window: Option<lv2_ui::Spec>,
+    ui_closed: AtomicBool,
+    ui: Mutex<Option<lv2_ui::Ui>>,
 }
 
 // SAFETY: LV2 defines which calls may run at once, and this host follows it:
@@ -594,6 +598,7 @@ impl Lv2 {
     ) -> Result<Self> {
         let mut bundle = Bundle::open(path)?;
         bundle.describe(uri)?;
+        let window = lv2_ui::Spec::find(&mut bundle, uri);
         let name = bundle.descriptor(uri).name;
         let g = &bundle.graph;
 
@@ -750,6 +755,7 @@ impl Lv2 {
             latency: 0,
             tail: 0,
             has_state: true,
+            gui: window.is_some(),
         };
         let instance = Self {
             descriptor,
@@ -767,6 +773,9 @@ impl Lv2 {
             offline,
             sample_rate,
             info,
+            window,
+            ui_closed: AtomicBool::new(false),
+            ui: Mutex::default(),
         };
         // Some allocate here too.
         instance.activate();
@@ -806,6 +815,14 @@ impl Lv2 {
     }
 
     /// The port behind parameter `id`.
+    /// The value of every control port, by index.
+    fn control_values(&self) -> impl Iterator<Item = Option<f32>> + '_ {
+        self.ports
+            .iter()
+            .zip(&self.values)
+            .map(|(p, v)| (p.kind == Kind::Control).then(|| load_f32(v)))
+    }
+
     pub(super) fn param_port(&self, id: u32) -> Option<&Port> {
         self.ports
             .iter()
@@ -1122,6 +1139,63 @@ impl Instance for Lv2 {
 
     fn take_timing_change(&self) -> bool {
         self.timing_changed.swap(false, Ordering::AcqRel)
+    }
+
+    fn gui_open(&self, parent: u64) -> Result<GuiSize> {
+        let window = self.window.as_ref().context("this plugin has no window")?;
+        let mut ui = lv2_ui::Ui::open(window, &self.features, parent)?;
+        ui.update(self.control_values());
+        let size = ui.size();
+        *lock(&self.ui) = Some(ui);
+        Ok(size)
+    }
+
+    fn gui_resize(&self, width: u32, height: u32) -> Result<GuiSize> {
+        match lock(&self.ui).as_mut() {
+            Some(ui) => ui.set_size(width, height),
+            None => bail!("the plugin's window is not open"),
+        }
+    }
+
+    fn gui_close(&self) {
+        let ui = lock(&self.ui).take();
+        drop(ui);
+    }
+
+    fn gui_idle(&self) {
+        if let Some(ui) = lock(&self.ui).as_mut() {
+            ui.update(self.control_values());
+            if ui.idle() {
+                self.ui_closed.store(true, Ordering::Release);
+            }
+        }
+    }
+
+    fn gui_events(&self) -> GuiEvents {
+        let params: Vec<(u32, f64)> = lv2_ui::take_edits()
+            .into_iter()
+            .filter_map(|(index, value)| {
+                let port = self.ports.get(index as usize).filter(|p| p.is_param())?;
+                let value = value.is_finite().then(|| value.clamp(port.min, port.max))?;
+                Some((param_id(&port.symbol), value.into()))
+            })
+            .collect();
+        let resize = lv2_ui::take_resize().map(|size| {
+            if let Some(ui) = lock(&self.ui).as_mut() {
+                ui.resized(size);
+            }
+            GuiSize {
+                width: size.0,
+                height: size.1,
+                resizable: false,
+            }
+        });
+        GuiEvents {
+            resize,
+            closed: self.ui_closed.swap(false, Ordering::AcqRel),
+            flush: !params.is_empty(),
+            params,
+        }
     }
 
     fn processor(self: Arc<Self>, max_block: usize, _: f64) -> Box<dyn Processor> {

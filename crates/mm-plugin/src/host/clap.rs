@@ -11,6 +11,7 @@ use clap_sys::entry::clap_plugin_entry;
 use clap_sys::ext::audio_ports::{
     clap_audio_port_info, clap_plugin_audio_ports, CLAP_EXT_AUDIO_PORTS,
 };
+use clap_sys::ext::gui::{clap_host_gui, CLAP_EXT_GUI};
 use clap_sys::ext::latency::{clap_host_latency, clap_plugin_latency, CLAP_EXT_LATENCY};
 use clap_sys::ext::log::{clap_host_log, clap_log_severity, CLAP_EXT_LOG};
 use clap_sys::ext::note_ports::{
@@ -22,9 +23,11 @@ use clap_sys::ext::params::{
     clap_plugin_params, CLAP_EXT_PARAMS, CLAP_PARAM_IS_AUTOMATABLE, CLAP_PARAM_IS_HIDDEN,
     CLAP_PARAM_IS_READONLY, CLAP_PARAM_IS_STEPPED,
 };
+use clap_sys::ext::posix_fd_support::{clap_host_posix_fd_support, CLAP_EXT_POSIX_FD_SUPPORT};
 use clap_sys::ext::state::{clap_host_state, clap_plugin_state, CLAP_EXT_STATE};
 use clap_sys::ext::tail::{clap_host_tail, clap_plugin_tail, CLAP_EXT_TAIL};
 use clap_sys::ext::thread_check::{clap_host_thread_check, CLAP_EXT_THREAD_CHECK};
+use clap_sys::ext::timer_support::{clap_host_timer_support, CLAP_EXT_TIMER_SUPPORT};
 use clap_sys::factory::plugin_factory::{clap_plugin_factory, CLAP_PLUGIN_FACTORY_ID};
 use clap_sys::host::clap_host;
 use clap_sys::id::clap_id;
@@ -32,10 +35,12 @@ use clap_sys::plugin::{clap_plugin, clap_plugin_descriptor};
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::{clap_version_is_compatible, CLAP_VERSION};
 
-use crate::types::{OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
+use crate::types::{GuiSize, OutputPort, ParamInfo, PluginDescriptor, PluginInfo, MAX_AUX_OUTPUTS};
 
+use super::backend::GuiEvents;
 use super::backend::{Instance, Processor};
 use super::clap_audio::ClapProcessor;
+use super::clap_gui::{self, Window};
 use super::{IS_AUDIO, IS_MAIN};
 
 /// Multi-output samplers and mixers have dozens of ports.
@@ -172,6 +177,7 @@ pub(crate) struct Clap {
     pub outputs: Vec<u32>,
     pub notes: Dialects,
     info: PluginInfo,
+    window: Window,
     _host: Box<clap_host>,
 }
 
@@ -232,6 +238,12 @@ impl Clap {
         let notes = note_dialects(plugin, extension(CLAP_EXT_NOTE_PORTS).cast());
         let note_output = note_outputs(plugin, extension(CLAP_EXT_NOTE_PORTS).cast());
         let aux_outputs = port_names(plugin, extension(CLAP_EXT_AUDIO_PORTS).cast(), &outputs);
+        let window = Window {
+            plugin,
+            gui: extension(CLAP_EXT_GUI).cast(),
+            timers: extension(CLAP_EXT_TIMER_SUPPORT).cast(),
+            fds: extension(CLAP_EXT_POSIX_FD_SUPPORT).cast(),
+        };
 
         let mut instance = Self {
             plugin,
@@ -252,7 +264,9 @@ impl Clap {
                 latency: 0,
                 tail: 0,
                 has_state: !state.is_null(),
+                gui: window.embeds(),
             },
+            window,
             inputs,
             outputs,
             notes,
@@ -317,6 +331,26 @@ impl Instance for Clap {
 
     fn take_timing_change(&self) -> bool {
         TIMING_CHANGED.swap(false, Ordering::AcqRel)
+    }
+
+    fn gui_open(&self, parent: u64) -> Result<GuiSize> {
+        self.window.open(parent)
+    }
+
+    fn gui_resize(&self, width: u32, height: u32) -> Result<GuiSize> {
+        self.window.resize(width, height)
+    }
+
+    fn gui_close(&self) {
+        self.window.close();
+    }
+
+    fn gui_idle(&self) {
+        self.window.idle();
+    }
+
+    fn gui_events(&self) -> GuiEvents {
+        Window::events()
     }
 
     fn processor(self: Arc<Self>, max_block: usize, _: f64) -> Box<dyn Processor> {
@@ -586,7 +620,7 @@ static HOST_TAIL: clap_host_tail = clap_host_tail {
 static HOST_PARAMS: clap_host_params = clap_host_params {
     rescan: Some(host_rescan),
     clear: Some(host_clear),
-    request_flush: Some(host_noop),
+    request_flush: Some(clap_gui::request_flush),
 };
 static HOST_STATE: clap_host_state = clap_host_state {
     mark_dirty: Some(host_noop),
@@ -610,6 +644,12 @@ unsafe extern "C" fn host_get_extension(_: *const clap_host, id: *const c_char) 
         (&HOST_PARAMS as *const clap_host_params).cast()
     } else if id == CLAP_EXT_STATE {
         (&HOST_STATE as *const clap_host_state).cast()
+    } else if id == CLAP_EXT_GUI {
+        (&clap_gui::HOST_GUI as *const clap_host_gui).cast()
+    } else if id == CLAP_EXT_TIMER_SUPPORT {
+        (&clap_gui::HOST_TIMERS as *const clap_host_timer_support).cast()
+    } else if id == CLAP_EXT_POSIX_FD_SUPPORT {
+        (&clap_gui::HOST_FDS as *const clap_host_posix_fd_support).cast()
     } else {
         std::ptr::null()
     }

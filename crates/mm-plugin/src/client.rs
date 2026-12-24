@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 
 use crate::shm::{self, Channel, RawEvent, Shm};
-use crate::types::{ParamInfo, PluginEvent, PluginInfo, Status, Transport, MAX_AUX_OUTPUTS};
+use crate::types::{
+    GuiSize, GuiState, ParamInfo, PluginEvent, PluginInfo, Status, Transport, MAX_AUX_OUTPUTS,
+};
 use crate::wire::{read_frame, write_frame, Request, Response};
 
 /// Longest plugin latency we delay the dry signal by.
@@ -739,6 +741,39 @@ impl Plugin {
     pub fn settle(&self) -> Result<()> {
         self.request(Request::Settle, &[])?;
         Ok(())
+    }
+
+    /// Put the plugin's window inside the X11 window `parent`, and give the
+    /// size it wants to be. The caller owns `parent` and keeps it until
+    /// [`Self::close_gui`].
+    pub fn open_gui(&self, parent: u64) -> Result<GuiSize> {
+        self.gui_size(Request::GuiOpen { parent })
+    }
+
+    /// Say that the parent window has a new size; gives the size the plugin
+    /// took.
+    pub fn resize_gui(&self, width: u32, height: u32) -> Result<GuiSize> {
+        self.gui_size(Request::GuiResize { width, height })
+    }
+
+    pub fn close_gui(&self) -> Result<()> {
+        self.request(Request::GuiClose, &[])?;
+        Ok(())
+    }
+
+    /// What the window has done since the last call.
+    pub fn poll_gui(&self) -> Result<GuiState> {
+        match self.request(Request::GuiPoll, &[])?.0 {
+            Response::GuiState(state) => Ok(state),
+            other => bail!("unexpected reply {other:?}"),
+        }
+    }
+
+    fn gui_size(&self, request: Request) -> Result<GuiSize> {
+        match self.request(request, &[])?.0 {
+            Response::Gui(size) => Ok(size),
+            other => bail!("unexpected reply {other:?}"),
+        }
     }
 
     /// Total latency in frames; see [`PluginProcessor::latency`].

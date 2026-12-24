@@ -4,11 +4,14 @@ use std::time::Duration;
 use clap_sys::entry::clap_plugin_entry;
 use clap_sys::events::*;
 use clap_sys::ext::audio_ports::*;
+use clap_sys::ext::gui::{clap_plugin_gui, CLAP_EXT_GUI};
 use clap_sys::ext::latency::*;
 use clap_sys::ext::note_ports::*;
 use clap_sys::ext::params::*;
+use clap_sys::ext::posix_fd_support::{clap_plugin_posix_fd_support, CLAP_EXT_POSIX_FD_SUPPORT};
 use clap_sys::ext::state::*;
 use clap_sys::ext::tail::*;
+use clap_sys::ext::timer_support::{clap_plugin_timer_support, CLAP_EXT_TIMER_SUPPORT};
 use clap_sys::factory::plugin_factory::*;
 use clap_sys::fixedpoint::CLAP_BEATTIME_FACTOR;
 use clap_sys::host::clap_host;
@@ -18,6 +21,7 @@ use clap_sys::process::*;
 use clap_sys::stream::{clap_istream, clap_ostream};
 use clap_sys::version::CLAP_VERSION;
 
+use crate::gui;
 use crate::{
     DELAY_FRAMES, MAX_DELAY_FRAMES, MULTI_PORTS, PARAM_DELAY, PARAM_DIVIDE, PARAM_FAULT,
     PARAM_GAIN, PORT_COUNT, TRANSPOSE,
@@ -142,6 +146,18 @@ struct State {
 unsafe fn state<'a>(plugin: *const clap_plugin) -> &'a mut State {
     // SAFETY: `plugin_data` is the box made in `create`.
     unsafe { &mut *(*plugin).plugin_data.cast::<State>() }
+}
+
+/// The host `plugin` was made for.
+pub(crate) unsafe fn host_of(plugin: *const clap_plugin) -> *const clap_host {
+    // SAFETY: a plugin from `create`.
+    unsafe { state(plugin).host }
+}
+
+/// What turning the knob in the window would do.
+pub(crate) unsafe fn set_gain(plugin: *const clap_plugin, gain: f64) {
+    // SAFETY: a plugin from `create`.
+    unsafe { state(plugin).gain = gain };
 }
 
 unsafe extern "C" fn init(_: *const clap_plugin) -> bool {
@@ -625,7 +641,9 @@ static STATE: clap_plugin_state = clap_plugin_state {
 static LATENCY: clap_plugin_latency = clap_plugin_latency { get: Some(latency) };
 static TAIL: clap_plugin_tail = clap_plugin_tail { get: Some(latency) };
 
-unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *const c_void {
+unsafe extern "C" fn extension(plugin: *const clap_plugin, id: *const c_char) -> *const c_void {
+    // SAFETY: a live plugin.
+    let is_gain = unsafe { state(plugin).kind } == Kind::Gain;
     // SAFETY: a NUL-terminated id.
     let id = unsafe { CStr::from_ptr(id) };
     if id == CLAP_EXT_AUDIO_PORTS {
@@ -636,6 +654,12 @@ unsafe extern "C" fn extension(_: *const clap_plugin, id: *const c_char) -> *con
         (&PARAMS as *const clap_plugin_params).cast()
     } else if id == CLAP_EXT_STATE {
         (&STATE as *const clap_plugin_state).cast()
+    } else if id == CLAP_EXT_GUI && is_gain {
+        (&gui::GUI as *const clap_plugin_gui).cast()
+    } else if id == CLAP_EXT_TIMER_SUPPORT && is_gain {
+        (&gui::TIMERS as *const clap_plugin_timer_support).cast()
+    } else if id == CLAP_EXT_POSIX_FD_SUPPORT && is_gain {
+        (&gui::FDS as *const clap_plugin_posix_fd_support).cast()
     } else if id == CLAP_EXT_TAIL {
         (&TAIL as *const clap_plugin_tail).cast()
     } else if id == CLAP_EXT_LATENCY {

@@ -216,9 +216,14 @@ impl Bundle {
         if !self.plugins.iter().any(|p| p == uri) {
             bail!("no plugin {uri} in {}", self.dir.display());
         }
+        self.read_more(uri)
+    }
+
+    /// Read the files `node` points at, as [`Self::describe`] does a plugin's.
+    pub fn read_more(&mut self, node: &str) -> Result<()> {
         let files: Vec<PathBuf> = self
             .graph
-            .all(uri, RDFS_SEE_ALSO)
+            .all(node, RDFS_SEE_ALSO)
             .filter_map(|v| iri_path(v.node()?))
             .collect();
         for file in files {

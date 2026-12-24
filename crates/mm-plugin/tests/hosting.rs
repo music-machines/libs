@@ -7,12 +7,13 @@ use std::time::Duration;
 
 use common::*;
 use mm_plugin::{
-    find_plugin_files, scan_files, Config, Plugin, PluginEffect, PluginEvent, PluginInstrument,
-    Status, Transport,
+    find_plugin_files, scan_files, Config, GuiState, Plugin, PluginEffect, PluginEvent,
+    PluginInstrument, Status, Transport,
 };
 use mm_plugin_test::{
-    CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, LATE_ID, MULTI_ID, PARAM_DELAY, PARAM_FAULT,
-    PARAM_GAIN, PORTS_ID, SIDECHAIN_ID, SINE_ID, TRANSPOSE_ID,
+    CLOCK_ID, DELAY_FRAMES, DELAY_ID, GAIN_ID, GUI_CLOSING_PARENT, GUI_GAIN, GUI_REFUSED_PARENT,
+    GUI_SIZE, GUI_WIDTH, LATE_ID, MULTI_ID, PARAM_DELAY, PARAM_FAULT, PARAM_GAIN, PORTS_ID,
+    SIDECHAIN_ID, SINE_ID, TRANSPOSE_ID,
 };
 
 #[test]
@@ -521,4 +522,61 @@ fn the_transport_reaches_the_plugin_and_runs_on_between_calls() {
     near(r[999], 2.0);
     near(run().1[0], 2.0);
     assert_eq!(processor.dropped_events(), 0);
+}
+
+/// Poll the window until `done`, or a few seconds pass.
+fn gui_until(plugin: &Plugin, mut done: impl FnMut(GuiState) -> bool) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !done(plugin.poll_gui().unwrap()) {
+        assert!(std::time::Instant::now() < deadline, "timed out");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The window here is the test plugin's pretence of one: nothing is shown, and
+/// the parent is only a number.
+#[test]
+fn a_window_is_embedded_resized_heard_and_closed() {
+    let fixture = Fixture::new("gui");
+    let plugin = fixture.load(GAIN_ID, &Config::offline(RATE, BLOCK));
+    assert!(plugin.info().gui);
+    assert!(plugin.resize_gui(10, 10).is_err(), "not open yet");
+    let processor = plugin.processor();
+
+    let size = plugin.open_gui(4242).unwrap();
+    assert_eq!((size.width, size.height), GUI_SIZE);
+    assert!(size.resizable);
+    assert!(plugin.open_gui(4242).is_err(), "already open");
+    // The parent got there, and the timer and descriptor ran: the window asks
+    // for a width that depends on it, and has moved the gain.
+    let mut asked = None;
+    gui_until(&plugin, |state| {
+        asked = state.resize;
+        asked.is_some()
+    });
+    assert_eq!(asked.unwrap().width, GUI_WIDTH + 42);
+    assert!(all(&block(&processor, 1.0), GUI_GAIN as f32));
+    let gain = plugin.params().unwrap();
+    let gain = gain.iter().find(|p| p.id == PARAM_GAIN).unwrap();
+    assert_eq!(gain.value, GUI_GAIN);
+    assert!(plugin.poll_gui().unwrap().resize.is_none(), "told once");
+
+    let size = plugin.resize_gui(457, 300).unwrap();
+    assert_eq!((size.width, size.height), (450, 300));
+    plugin.close_gui().unwrap();
+    assert!(!plugin.poll_gui().unwrap().open);
+    plugin.close_gui().unwrap();
+
+    assert!(plugin.open_gui(GUI_REFUSED_PARENT).is_err());
+    plugin.open_gui(GUI_CLOSING_PARENT).unwrap();
+    gui_until(&plugin, |state| {
+        assert!(state.open || state.closed);
+        state.closed
+    });
+    assert!(!plugin.poll_gui().unwrap().open);
+    plugin.open_gui(7).unwrap();
+
+    let none = fixture.load(SINE_ID, &Config::offline(RATE, BLOCK));
+    assert!(!none.info().gui);
+    assert!(none.open_gui(1).is_err());
 }
