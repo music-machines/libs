@@ -127,7 +127,9 @@ impl Keys {
                     }
                 }
             },
-            MidiMessage::ProgramChange { .. } => {}
+            MidiMessage::ProgramChange { .. }
+            | MidiMessage::ChannelPressure { .. }
+            | MidiMessage::PolyPressure { .. } => {}
         }
     }
 
