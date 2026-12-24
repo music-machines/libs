@@ -14,6 +14,8 @@ mod prism;
 mod svf;
 mod tine;
 
+pub(crate) use svf::{Mode, Svf, SvfCoefs};
+
 use mm_midi::Instrument;
 
 pub use factory::{factory_presets, ArpHint, FactoryPreset};

@@ -20,7 +20,7 @@ pub use native::{
     factory_presets, ArpHint, FactoryPreset, NativeInstrument, NativeKind, ParamCurve, ParamSpec,
     Patch, Prism, MAX_PARAMS,
 };
-pub use sampler::{Sampler, SamplerParams, Tail, Zone};
+pub use sampler::{Sampler, SamplerParams, Tail, Zone, ZoneFilter, ZoneFilterKind, ZoneLfo};
 pub use soundfont::{
     Preset, SoundFont, SoundFontError, SoundFontParams, SoundFontSynth, DRUM_BANK, DRUM_CHANNEL,
 };

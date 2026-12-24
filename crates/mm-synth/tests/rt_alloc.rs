@@ -7,8 +7,8 @@ use common::*;
 use mm_core::{AudioClip, VoiceFeed};
 use mm_midi::{Instrument, MidiMessage};
 use mm_synth::{
-    DrumMachine, Pad, Sampler, SamplerParams, SoundFont, SoundFontParams, SoundFontSynth, Synth,
-    SynthParams, Waveform, Zone,
+    AdsrParams, DrumMachine, Pad, Sampler, SamplerParams, SoundFont, SoundFontParams,
+    SoundFontSynth, Synth, SynthParams, Waveform, Zone, ZoneFilter, ZoneFilterKind, ZoneLfo,
 };
 
 #[global_allocator]
@@ -152,6 +152,25 @@ fn sampler_never_allocates() {
     let mut looped = Zone::new(clip.clone(), 60);
     looped.loop_range = Some((1_000, 15_000));
     looped.round_robin = 1;
+    looped.crossfade = 500;
+    looped.exclusive = 1;
+    looped.lfo = Some(ZoneLfo {
+        rate_hz: 5.0,
+        pitch_cents: 20.0,
+        filter_octaves: 1.0,
+        tremolo: 0.5,
+        fade_in: 0.1,
+    });
+    looped.filter = Some(ZoneFilter {
+        kind: ZoneFilterKind::LowPass,
+        cutoff_hz: 800.0,
+        resonance: 0.5,
+        key_track: 1.0,
+        velocity_octaves: 1.0,
+        env_octaves: 2.0,
+        env: AdsrParams::new(0.01, 0.1, 0.5, 0.1),
+    });
+    looped.amp = Some(AdsrParams::new(0.01, 0.1, 0.5, 0.2));
     let head = Arc::new(AudioClip {
         sample_rate: 44_100,
         l: clip.l[..500].to_vec(),

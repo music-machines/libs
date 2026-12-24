@@ -13,6 +13,7 @@ struct Slot {
     /// Source frames per output frame, as float bits.
     step: AtomicU32,
     loop_start: AtomicU64,
+    crossfade: AtomicU64,
     /// Zero without a loop.
     loop_end: AtomicU64,
 }
@@ -28,6 +29,9 @@ pub struct VoiceRead {
     pub step: f32,
     /// The frames it goes round, if it is looping.
     pub loop_range: Option<(u64, u64)>,
+    /// The frames before the loop's start that are read as well, while the
+    /// voice is within as many frames of the loop's end.
+    pub crossfade: u64,
 }
 
 /// One slot for each voice of an instrument.
@@ -53,6 +57,7 @@ impl VoiceFeed {
         s.step.store(read.step.to_bits(), Relaxed);
         s.loop_start.store(start, Relaxed);
         s.loop_end.store(end, Relaxed);
+        s.crossfade.store(read.crossfade, Relaxed);
         s.stream.store(read.stream + 1, Relaxed);
     }
 
@@ -73,6 +78,7 @@ impl VoiceFeed {
                 at: s.at.load(Relaxed),
                 step: f32::from_bits(s.step.load(Relaxed)),
                 loop_range: (end > 0).then(|| (s.loop_start.load(Relaxed), end)),
+                crossfade: s.crossfade.load(Relaxed),
             })
         })
     }
@@ -90,6 +96,7 @@ mod tests {
             at: 40,
             step: 1.5,
             loop_range: Some((10, 90)),
+            crossfade: 8,
         };
         feed.set(1, read);
         feed.set(5, read);
