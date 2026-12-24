@@ -5,6 +5,7 @@
 //! - [`Compressor`], a stereo-linked feed-forward compressor
 //! - [`ChannelEq`], six filter bands in a row
 //! - [`Limiter`], a brickwall peak limiter without latency
+//! - [`Amp`] and [`Pedal`], amplifier, cabinet and effect pedal models
 //! - [`PitchCorrector`], live pitch correction of one voice
 //! - [`LookaheadLimiter`], one that looks ahead, and the [`DelayLine`] it does it with
 //! - [`Delay`], a stereo feedback delay, up to [`MAX_DELAY_MS`]
@@ -24,6 +25,7 @@
 //! build them off the audio thread. Everything after that, including changing
 //! settings, is allocation-free. The crate builds for `wasm32-unknown-unknown`.
 
+mod amp;
 mod click;
 mod convolution;
 mod deesser;
@@ -42,6 +44,7 @@ mod reverb;
 mod spectrum;
 mod tune;
 
+pub use amp::{Amp, AmpModel, AmpSettings, CabModel, Pedal, PedalKind, PedalSettings};
 pub use click::{click_sample, CLICK_SECS};
 pub use convolution::{
     normalising_gain as ir_normalising_gain, ConvolutionReverb, Convolver, MAX_IR_FRAMES,

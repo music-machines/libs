@@ -263,6 +263,14 @@ impl Instrument for SoundFontSynth {
                 let v = (i32::from(value) + 8192).clamp(0, 16383);
                 self.send(to(channel), 0xe0, v & 0x7f, v >> 7);
             }
+            MidiMessage::ChannelPressure { channel, value } => {
+                self.send(to(channel), 0xd0, value.into(), 0)
+            }
+            MidiMessage::PolyPressure {
+                channel,
+                key,
+                value,
+            } => self.send(to(channel), 0xa0, key.into(), value.into()),
         }
     }
 

@@ -7,7 +7,9 @@ use mm_midi::{Instrument, MidiMessage};
 
 use crate::voices::{pan_gains, ChannelState};
 
-/// One pad: a sample that plays from the start whenever its key goes down.
+/// One sample that plays from the start whenever its key goes down. Pads on the
+/// same key are layers of one sound: a hit starts every one whose velocities
+/// cover it.
 #[derive(Clone)]
 pub struct Pad {
     pub key: u8,
@@ -21,6 +23,11 @@ pub struct Pad {
     /// Pads sharing a group other than 0 cut each other off, as an open and a
     /// closed hi-hat do.
     pub choke: u8,
+    /// The softest and hardest hit that plays it, 1 to 127.
+    pub vel_lo: u8,
+    pub vel_hi: u8,
+    /// Seconds after the hit that the sample starts.
+    pub delay: f32,
 }
 
 impl Pad {
@@ -32,18 +39,23 @@ impl Pad {
             pan: 0.0,
             tune: 0.0,
             choke: 0,
+            vel_lo: 1,
+            vel_hi: 127,
+            delay: 0.0,
         }
     }
 }
 
 /// How long a cut-off hit takes to fade out, so it does not click.
 const FADE_SECS: f32 = 0.004;
-const VOICES: usize = 48;
+const VOICES: usize = 64;
 
 #[derive(Clone, Copy)]
 struct Voice {
     active: bool,
     pad: usize,
+    /// Frames still to pass before it starts.
+    wait: u32,
     pos: f64,
     step: f64,
     gain_l: f32,
@@ -57,6 +69,7 @@ struct Voice {
 const IDLE: Voice = Voice {
     active: false,
     pad: 0,
+    wait: 0,
     pos: 0.0,
     step: 1.0,
     gain_l: 0.0,
@@ -97,15 +110,32 @@ impl DrumMachine {
     }
 
     fn note_on(&mut self, channel: u8, key: u8, velocity: u8) {
-        let Some(index) = self.pads.iter().position(|p| p.key == key) else {
+        if !self.pads.iter().any(|p| p.key == key) {
             return;
-        };
-        let pad = &self.pads[index];
+        }
+        // Whatever this key or its choke groups still sound is cut off, before
+        // any of the new layers starts.
         for v in self.voices.iter_mut().filter(|v| v.active) {
-            if v.pad == index || (pad.choke != 0 && self.pads[v.pad].choke == pad.choke) {
+            let old = &self.pads[v.pad];
+            let choked = old.choke != 0
+                && self
+                    .pads
+                    .iter()
+                    .any(|p| p.key == key && p.choke == old.choke);
+            if old.key == key || choked {
                 v.fading = true;
             }
         }
+        for index in 0..self.pads.len() {
+            let p = &self.pads[index];
+            if p.key == key && (p.vel_lo..=p.vel_hi).contains(&velocity) {
+                self.start(index, channel, velocity);
+            }
+        }
+    }
+
+    fn start(&mut self, index: usize, channel: u8, velocity: u8) {
+        let pad = &self.pads[index];
         // A free voice, or else the oldest, preferring ones already fading.
         let slot = (0..VOICES)
             .min_by_key(|&i| {
@@ -124,6 +154,7 @@ impl DrumMachine {
         self.voices[slot] = Voice {
             active: true,
             pad: index,
+            wait: (f64::from(pad.delay.max(0.0)) * self.sample_rate).round() as u32,
             pos: 0.0,
             step: (f64::from(pad.tune) / 12.0).exp2() * f64::from(pad.sample.sample_rate)
                 / self.sample_rate,
@@ -164,7 +195,14 @@ impl Instrument for DrumMachine {
         for v in self.voices.iter_mut().filter(|v| v.active) {
             let s = &*self.pads[v.pad].sample;
             let len = s.l.len().min(s.r.len());
-            for i in 0..frames {
+            // A layer cut off before it started never does.
+            if v.wait > 0 && v.fading {
+                v.active = false;
+                continue;
+            }
+            let start = (v.wait as usize).min(frames);
+            v.wait -= start as u32;
+            for i in start..frames {
                 let p = v.pos as usize;
                 if p >= len {
                     v.active = false;
@@ -330,5 +368,54 @@ mod tests {
             split.1.extend(r);
         }
         assert_eq!(whole, split);
+    }
+
+    #[test]
+    fn pads_on_one_key_are_layers_with_velocities_and_delays() {
+        let mut soft = Pad::new(36, flat(0.1, 1_000));
+        soft.vel_hi = 63;
+        let mut hard = Pad::new(36, flat(0.2, 1_000));
+        hard.vel_lo = 64;
+        let mut tail = Pad::new(36, flat(0.3, 1_000));
+        tail.delay = 0.01;
+        let hit = |velocity: u8| {
+            let mut d = DrumMachine::new(vec![soft.clone(), hard.clone(), tail.clone()], 1.0, SR);
+            d.event(MidiMessage::NoteOn {
+                channel: 0,
+                key: 36,
+                velocity,
+            });
+            let (mut l, mut r) = (vec![0.0; 2_000], vec![0.0; 2_000]);
+            // Uneven blocks, one of them ending inside the delay.
+            for (a, b) in [(0, 100), (100, 700), (700, 2_000)] {
+                d.render(&mut l[a..b], &mut r[a..b]);
+            }
+            let v = f32::from(velocity) / 127.0;
+            (l[10] / v, l[479] / v, l[480] / v, l[1_200] / v)
+        };
+        let near = |a: f32, b: f32| assert!((a - b).abs() < 1e-4, "{a} {b}");
+        let (early, before, after, late) = hit(32);
+        near(early, 0.1);
+        near(before, 0.1);
+        near(after, 0.4);
+        near(late, 0.3);
+        near(hit(127).0, 0.2);
+    }
+
+    #[test]
+    fn a_layer_still_waiting_is_cut_off_with_its_pad() {
+        let mut late = Pad::new(36, flat(0.5, 1_000));
+        late.delay = 0.01;
+        let mut d = DrumMachine::new(vec![late], 1.0, SR);
+        d.event(MidiMessage::NoteOn {
+            channel: 0,
+            key: 36,
+            velocity: 127,
+        });
+        d.all_notes_off();
+        let (mut l, mut r) = (vec![0.0; 2_000], vec![0.0; 2_000]);
+        d.render(&mut l, &mut r);
+        assert!(l.iter().all(|&s| s == 0.0));
+        assert_eq!(d.active_voices(), 0);
     }
 }

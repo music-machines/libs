@@ -75,6 +75,17 @@ never allocates or waits. A playhead already past the loop end plays on without
 wrapping. Stateful nodes such as oscillators or filters are not reset at the
 wrap; only position-driven nodes (clip players) loop seamlessly by themselves.
 
+## Varispeed, winding and scrubbing
+
+`Transport::set_speed` plays the timeline at a quarter to four times its speed,
+pitch and all, by rendering it at that rate and reading the result with cubic
+interpolation; 1 leaves it untouched. `set_shuttle(rate)` winds the playhead, up
+to eight times either way, and `set_scrub(Some(frame))` drags it towards a
+frame. Both sound 40 ms snippets of what passes, at no more than twice speed,
+playing or not. The graph renders in short runs from changing places while
+winding, so nodes that carry state from block to block may be rough there.
+`position_at` is only approximate at another speed; don't record then.
+
 ## Recording
 
 `open_input` opens an input device and returns a `Recorder` you control from
