@@ -363,8 +363,9 @@ impl Amp {
                     // Each stage turns the wave over, as a valve does, so that
                     // the lean goes the other way in the next.
                     v = -tube(v * g, bias);
-                    if s + 1 < stages {
-                        v = couple[s].tick(v);
+                    // No coupling filter follows the last stage.
+                    if let Some(filter) = couple.get_mut(s).filter(|_| s + 1 < stages) {
+                        v = filter.tick(v);
                     }
                 }
                 v
