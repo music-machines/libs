@@ -17,6 +17,7 @@
 //! got from 0 to 1; returning `false` stops it with [`Cancelled`].
 
 mod beats;
+mod complex;
 mod meter;
 mod modes;
 mod onsets;
@@ -28,7 +29,7 @@ mod vocoder;
 
 pub use beats::beats;
 pub use meter::downbeats;
-pub use modes::{warp_mode, Mode};
+pub use modes::{warp_mode, warp_sliced, Mode, SliceOptions};
 pub use onsets::{onsets, Onset};
 pub use pitch::{retune, track_pitch, PitchNote, PitchTrack, Retune, MAX_PITCH_SHIFT};
 pub use resample::{resample, resample_streaming};

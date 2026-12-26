@@ -133,7 +133,7 @@ pub fn stretch_streaming(
         frames,
         channels,
         len,
-        sample_rate,
+        window_size(sample_rate),
         &read_at,
         write,
         progress,
@@ -169,11 +169,24 @@ pub fn warp_along(
     sample_rate: u32,
     progress: &mut Progress,
 ) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let size = window_size(sample_rate);
+    warp_sized(channels, anchors, bends, len, size, progress)
+}
+
+/// [`warp_along`] with windows of `size` frames.
+pub(crate) fn warp_sized(
+    channels: &[&[f32]],
+    anchors: &[(usize, usize)],
+    bends: &[(usize, usize)],
+    len: usize,
+    size: usize,
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
     let frames = channels.first().map_or(0, |c| c.len());
     if frames == 0 || len == 0 {
         return Ok(channels.iter().map(|_| vec![0.0; len]).collect());
     }
-    let map = Map::new(frames, len, anchors, bends, window_size(sample_rate));
+    let map = Map::new(frames, len, anchors, bends, size);
     if map.is_identity() {
         return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
@@ -183,7 +196,7 @@ pub fn warp_along(
             frames,
             channels.len(),
             len,
-            sample_rate,
+            size,
             &|at| map.read_at(at),
             write,
             progress,
@@ -288,12 +301,11 @@ fn render(
     frames: usize,
     channels: usize,
     len: usize,
-    sample_rate: u32,
+    size: usize,
     read_at: &dyn Fn(f64) -> (f64, bool),
     write: &mut Write,
     progress: &mut Progress,
 ) -> Result<(), Cancelled> {
-    let size = window_size(sample_rate);
     let hop = size / OVERLAP;
     let half = size / 2;
     let bins = half + 1;

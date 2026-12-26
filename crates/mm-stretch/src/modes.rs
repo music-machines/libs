@@ -2,6 +2,9 @@
 //!
 //! - [`Mode::Polyphonic`] is the phase vocoder of [`crate::warp_along`]: it
 //!   suits anything, chords and mixes included.
+//! - [`Mode::Complex`] takes the hits and the held sound apart first and moves
+//!   each with windows that suit it: for dense mixes, at about three times the
+//!   work.
 //! - [`Mode::Monophonic`] repeats or drops whole periods of one voice (pitch
 //!   synchronous overlap-add), so it keeps a voice's formants and has no
 //!   phasiness. It needs the audio to be one voice or instrument.
@@ -13,6 +16,7 @@
 //! - [`Mode::Speed`] plays the audio faster or slower, like tape: the pitch
 //!   follows the speed.
 
+use crate::complex::warp_complex;
 use crate::pitch::marks;
 use crate::{track_pitch, warp_along, Cancelled, Progress};
 
@@ -25,12 +29,40 @@ pub enum Mode {
     Slicing,
     Rhythmic,
     Speed,
+    Complex,
+}
+
+/// What Slicing and Rhythmic do with each slice.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SliceOptions {
+    /// The part of each slice that is played, from its start: 1 is all of it.
+    pub length: f64,
+    /// How far each slice's level falls away by the end of its room: 0 holds
+    /// it, 1 falls to nothing.
+    pub decay: f64,
+    /// Slicing only: fill a gap by looping the slice's tail, as Rhythmic does.
+    pub fill: bool,
+    /// The length of the tail that is looped, in seconds.
+    pub loop_secs: f64,
+    /// Cut only at the anchors, not at `hits`: tracks of one take warped with
+    /// the same anchors are then cut in the same places.
+    pub anchors_only: bool,
+}
+
+impl Default for SliceOptions {
+    fn default() -> Self {
+        Self {
+            length: 1.0,
+            decay: 0.0,
+            fill: false,
+            loop_secs: 0.04,
+            anchors_only: false,
+        }
+    }
 }
 
 /// Fade at a slice's edges, in seconds.
 const EDGE: f64 = 0.004;
-/// The length of the tail that Rhythmic loops, in seconds, at most.
-const LOOP: f64 = 0.04;
 /// The period of the noise grains between voiced stretches, in seconds.
 const NOISE_PERIOD: f64 = 0.01;
 
@@ -49,9 +81,44 @@ pub fn warp_mode(
     sample_rate: u32,
     progress: &mut Progress,
 ) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let options = SliceOptions::default();
+    warp_sliced(
+        mode,
+        &options,
+        channels,
+        anchors,
+        bends,
+        hits,
+        len,
+        sample_rate,
+        progress,
+    )
+}
+
+/// [`warp_mode`] with what Slicing and Rhythmic do with their slices.
+#[allow(clippy::too_many_arguments)]
+pub fn warp_sliced(
+    mode: Mode,
+    options: &SliceOptions,
+    channels: &[&[f32]],
+    anchors: &[(usize, usize)],
+    bends: &[(usize, usize)],
+    hits: &[usize],
+    len: usize,
+    sample_rate: u32,
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
     let frames = channels.first().map_or(0, |c| c.len());
     if mode == Mode::Polyphonic || frames == 0 || len == 0 {
         return warp_along(channels, anchors, bends, len, sample_rate, progress);
+    }
+    // Nothing moved: what rings and what hits add up to the input as it was.
+    let unmoved = len == frames && anchors.iter().chain(bends).all(|a| a.0 == a.1);
+    if mode == Mode::Complex && !unmoved {
+        return warp_complex(channels, anchors, bends, len, sample_rate, progress);
+    }
+    if mode == Mode::Complex {
+        return Ok(channels.iter().map(|c| c.to_vec()).collect());
     }
     let map = Knots::new(frames, len, anchors, bends);
     match mode {
@@ -59,11 +126,12 @@ pub fn warp_mode(
         Mode::Slicing | Mode::Rhythmic => slices(
             channels,
             &map,
-            hits,
+            if options.anchors_only { &[] } else { hits },
             anchors,
             len,
             sample_rate,
-            mode == Mode::Rhythmic,
+            mode == Mode::Rhythmic || options.fill,
+            options,
             progress,
         ),
         _ => voice(channels, &map, len, sample_rate, progress),
@@ -156,6 +224,7 @@ fn slices(
     len: usize,
     rate: u32,
     looped: bool,
+    options: &SliceOptions,
     progress: &mut Progress,
 ) -> Result<Vec<Vec<f32>>, Cancelled> {
     let frames = channels[0].len();
@@ -185,7 +254,9 @@ fn slices(
             continue;
         }
         let room = end - begin;
-        let own = to - from;
+        // What of the slice is used.
+        let own = ((to - from) as f64 * options.length.clamp(0.01, 1.0)).round() as usize;
+        let own = own.clamp(1, to - from);
         let played = own.min(room);
         // A slice cut short, or left short of its room, fades out.
         let fade_out = edge.min(played / 2 + 1);
@@ -204,10 +275,11 @@ fn slices(
         }
         if looped && own < room {
             // Go on with the tail, laid over itself with a crossfade.
-            let tail = ((f64::from(rate) * LOOP) as usize)
+            let tail = ((f64::from(rate) * options.loop_secs.max(0.0)) as usize)
                 .min(own / 2)
                 .max(edge * 2);
             if own < tail * 2 || tail < 2 {
+                die_away(&mut out, begin, end, options.decay);
                 continue;
             }
             let fade = tail / 2;
@@ -233,9 +305,24 @@ fn slices(
                 at += tail - fade;
             }
         }
+        die_away(&mut out, begin, end, options.decay);
     }
     progress(1.0);
     Ok(out)
+}
+
+/// Let the level of the slice laid from `begin` to `end` fall away.
+fn die_away(out: &mut [Vec<f32>], begin: usize, end: usize, decay: f64) {
+    let decay = decay.clamp(0.0, 1.0) as f32;
+    if decay == 0.0 {
+        return;
+    }
+    for o in out {
+        let room = (end - begin).max(1) as f32;
+        for (n, x) in o[begin..end].iter_mut().enumerate() {
+            *x *= 1.0 - decay * n as f32 / room;
+        }
+    }
 }
 
 fn voice(
