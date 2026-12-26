@@ -54,7 +54,7 @@ pub struct PitchNote {
 }
 
 /// What to do to the readings `from..to`.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Retune {
     pub from: usize,
     pub to: usize,
@@ -64,6 +64,40 @@ pub struct Retune {
     pub drift: f32,
     /// How much of the fast wobble is kept: 1 as it was, 0 none, 2 twice as much.
     pub vibrato: f32,
+    /// How much louder or quieter the note is, in decibels.
+    pub gain_db: f32,
+    /// How far the formants move, in semitones, apart from the pitch.
+    pub formant: f32,
+    /// Readings at the start over which the pitch glides from where the note
+    /// before left it.
+    pub glide: usize,
+    /// A pitch to follow in place of the sung one, as MIDI note numbers at even
+    /// steps from the first reading to the last; `drift` and `vibrato` are then
+    /// ignored, and `semitones` moves the whole curve. Empty for none.
+    pub curve: Vec<f32>,
+}
+
+/// What [`retune_to`] does at each reading of a [`PitchTrack`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Plan {
+    /// Semitones the pitch moves.
+    pub shifts: Vec<f32>,
+    /// Semitones the formants move.
+    pub formants: Vec<f32>,
+    /// What the level is multiplied by.
+    pub gains: Vec<f32>,
+}
+
+impl Retune {
+    /// A change of nothing to the readings `from..to`, to set what is wanted on.
+    pub fn of(from: usize, to: usize) -> Self {
+        Self {
+            from,
+            to,
+            vibrato: 1.0,
+            ..Self::default()
+        }
+    }
 }
 
 /// The pitch of `channels` over time. All channels must be as long as each
@@ -235,10 +269,26 @@ impl PitchTrack {
     /// How far each reading moves under `edits`, in semitones. Where edits
     /// overlap the later one holds; unpitched readings do not move.
     pub fn shifts(&self, edits: &[Retune]) -> Vec<f32> {
-        let mut shifts = vec![0.0f32; self.pitch.len()];
+        self.plan(edits).shifts
+    }
+
+    /// What `edits` do at each reading. Where they overlap the later one holds.
+    pub fn plan(&self, edits: &[Retune]) -> Plan {
+        let n = self.pitch.len();
+        let mut plan = Plan {
+            shifts: vec![0.0; n],
+            formants: vec![0.0; n],
+            gains: vec![1.0; n],
+        };
+        let range = |e: &Retune| {
+            let from = e.from.min(n);
+            (from, e.to.min(n).max(from))
+        };
         for e in edits {
-            let from = e.from.min(self.pitch.len());
-            let to = e.to.min(self.pitch.len()).max(from);
+            let (from, to) = range(e);
+            let gain = 10f32.powf(e.gain_db / 20.0);
+            plan.gains[from..to].fill(gain);
+            plan.formants[from..to].fill(e.formant.clamp(-MAX_PITCH_SHIFT, MAX_PITCH_SHIFT));
             let part = &self.pitch[from..to];
             let Some(centre) = median(part) else { continue };
             let deviation: Vec<f32> = part.iter().map(|p| p - centre).collect();
@@ -247,13 +297,45 @@ impl PitchTrack {
                 if d.is_nan() {
                     continue;
                 }
-                let target = e.semitones
-                    + slow[i] * (1.0 - e.drift.clamp(0.0, 1.0))
-                    + (d - slow[i]) * e.vibrato.clamp(0.0, 2.0);
-                shifts[from + i] = (target - d).clamp(-MAX_PITCH_SHIFT, MAX_PITCH_SHIFT);
+                let target = match e.curve.len() {
+                    0 => {
+                        centre
+                            + e.semitones
+                            + slow[i] * (1.0 - e.drift.clamp(0.0, 1.0))
+                            + (d - slow[i]) * e.vibrato.clamp(0.0, 2.0)
+                    }
+                    points => {
+                        let at = i as f32 / (to - from - 1).max(1) as f32 * (points - 1) as f32;
+                        let k = (at as usize).min(points - 1);
+                        let next = e.curve[(k + 1).min(points - 1)];
+                        e.curve[k] + (next - e.curve[k]) * (at - k as f32) + e.semitones
+                    }
+                };
+                plan.shifts[from + i] = (target - part[i]).clamp(-MAX_PITCH_SHIFT, MAX_PITCH_SHIFT);
             }
         }
-        shifts
+        // Glides start from what the note before comes to, so they come last.
+        for e in edits.iter().filter(|e| e.glide > 0) {
+            let (from, to) = range(e);
+            // The last pitch before the note, within a tenth of a second.
+            let before = (from.saturating_sub(RATE_OF_FRAMES / 10)..from)
+                .rev()
+                .find(|&i| !self.pitch[i].is_nan())
+                .map(|i| self.pitch[i] + plan.shifts[i]);
+            let Some(before) = before else { continue };
+            let length = e.glide.min(to - from);
+            for i in from..from + length {
+                if self.pitch[i].is_nan() {
+                    continue;
+                }
+                let x = (i - from + 1) as f32 / (length + 1) as f32;
+                let x = x * x * (3.0 - 2.0 * x);
+                let after = self.pitch[i] + plan.shifts[i];
+                let target = before + (after - before) * x;
+                plan.shifts[i] = (target - self.pitch[i]).clamp(-MAX_PITCH_SHIFT, MAX_PITCH_SHIFT);
+            }
+        }
+        plan
     }
 }
 
@@ -291,12 +373,29 @@ pub fn retune(
     shifts: &[f32],
     progress: &mut Progress,
 ) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let plan = Plan {
+        shifts: shifts.to_vec(),
+        formants: vec![0.0; shifts.len()],
+        gains: vec![1.0; shifts.len()],
+    };
+    retune_to(channels, sample_rate, track, &plan, progress)
+}
+
+/// [`retune`] with formants moved and levels changed as well.
+pub fn retune_to(
+    channels: &[&[f32]],
+    sample_rate: u32,
+    track: &PitchTrack,
+    plan: &Plan,
+    progress: &mut Progress,
+) -> Result<Vec<Vec<f32>>, Cancelled> {
+    let (shifts, formants) = (&plan.shifts, &plan.formants);
     let mut out: Vec<Vec<f32>> = channels.iter().map(|c| c.to_vec()).collect();
     let mono = mix(channels);
     let frames = mono.len();
     let hop = track.hop.max(1);
     let rate = f64::from(sample_rate);
-    let readings = track.pitch.len().min(shifts.len());
+    let readings = track.pitch.len().min(shifts.len()).min(formants.len());
     let mut i = 0;
     while i < readings {
         if track.pitch[i].is_nan() {
@@ -307,7 +406,8 @@ pub fn retune(
         while i < readings && !track.pitch[i].is_nan() {
             i += 1;
         }
-        if shifts[first..i].iter().all(|s| s.abs() < 1e-3) {
+        let still = |part: &[f32]| part.iter().all(|s| s.abs() < 1e-3);
+        if still(&shifts[first..i]) && still(&formants[first..i]) {
             continue;
         }
         if !progress(first as f32 / readings as f32) {
@@ -325,6 +425,7 @@ pub fn retune(
             ((rate / hz).round() as usize).max(2)
         };
         let ratio = |at: usize| 2f64.powf(f64::from(shifts[reading(at)]) / 12.0);
+        let formant = |at: usize| 2f64.powf(f64::from(formants[reading(at)]) / 12.0);
 
         let marks = marks(&mono, from, to, &period);
         if marks.is_empty() {
@@ -347,20 +448,23 @@ pub fn retune(
             let mark = marks[nearest];
             let half = period(mark);
             let centre = at.round() as i64;
-            for k in -(half as i64) + 1..half as i64 {
-                let (Ok(src), Ok(dst)) = (
-                    usize::try_from(mark as i64 + k),
-                    usize::try_from(centre + k),
-                ) else {
+            // A grain read faster or slower than it is laid down carries its
+            // formants up or down with it, at the same spacing and so pitch.
+            let scale = formant(mark);
+            let reach = ((half as f64 / scale).round() as usize).clamp(2, half * 2);
+            for k in -(reach as i64) + 1..reach as i64 {
+                let Ok(dst) = usize::try_from(centre + k) else {
                     continue;
                 };
-                if src >= frames || dst < base || dst >= end {
+                let read = mark as f64 + k as f64 * scale;
+                if read < 0.0 || read as usize + 1 >= frames || dst < base || dst >= end {
                     continue;
                 }
-                let w = 0.5 + 0.5 * (std::f32::consts::PI * k as f32 / half as f32).cos();
+                let (src, part) = (read as usize, (read - read.floor()) as f32);
+                let w = 0.5 + 0.5 * (std::f32::consts::PI * k as f32 / reach as f32).cos();
                 weight[dst - base] += w;
                 for (sum, c) in sums.iter_mut().zip(channels) {
-                    sum[dst - base] += c[src] * w;
+                    sum[dst - base] += (c[src] + (c[src + 1] - c[src]) * part) * w;
                 }
             }
             at += half as f64 / ratio(centre.max(0) as usize);
@@ -370,14 +474,37 @@ pub fn retune(
         for n in from..to {
             let edge = (n - from).min(to - 1 - n);
             let mix = ((edge as f32 + 1.0) / fade as f32).min(1.0);
+            let weighed = weight[n - base];
+            // Grains narrower than their spacing are not to be turned up.
+            let under = if formants[reading(n)] > 0.0 { 1.0 } else { 0.5 };
             for ((o, sum), c) in out.iter_mut().zip(&sums).zip(channels) {
-                let new = sum[n - base] / weight[n - base].max(0.5);
+                let new = sum[n - base] / weighed.max(under);
                 o[n] = c[n] + (new - c[n]) * mix;
             }
         }
     }
+    levels(&mut out, sample_rate, hop, &plan.gains);
     progress(1.0);
     Ok(out)
+}
+
+/// Apply the gain of each reading, going from one to another over five
+/// milliseconds.
+fn levels(out: &mut [Vec<f32>], sample_rate: u32, hop: usize, gains: &[f32]) {
+    if gains.iter().all(|&g| g == 1.0) {
+        return;
+    }
+    let step = (sample_rate as f32 / 200.0).recip();
+    let frames = out.first().map_or(0, Vec::len);
+    let mut gain = gains.first().copied().unwrap_or(1.0);
+    for n in 0..frames {
+        let want = gains.get((n + hop / 2) / hop).copied().unwrap_or(1.0);
+        let most = step * (want - gain).abs().max(0.25);
+        gain += (want - gain).clamp(-most, most);
+        for c in out.iter_mut() {
+            c[n] *= gain;
+        }
+    }
 }
 
 /// One point in each period of `from..to`, placed so that each period lines up

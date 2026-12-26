@@ -31,7 +31,9 @@ pub use beats::beats;
 pub use meter::downbeats;
 pub use modes::{warp_mode, warp_sliced, Mode, SliceOptions};
 pub use onsets::{onsets, Onset};
-pub use pitch::{retune, track_pitch, PitchNote, PitchTrack, Retune, MAX_PITCH_SHIFT};
+pub use pitch::{
+    retune, retune_to, track_pitch, PitchNote, PitchTrack, Plan, Retune, MAX_PITCH_SHIFT,
+};
 pub use resample::{resample, resample_streaming};
 pub use stream::{Read, Write};
 pub use tempo::{tempo, Tempo};

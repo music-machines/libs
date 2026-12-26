@@ -1,6 +1,6 @@
 //! Pitch following and retuning, checked on generated audio.
 
-use mm_stretch::{retune, track_pitch, Cancelled, PitchTrack, Retune};
+use mm_stretch::{retune, retune_to, track_pitch, Cancelled, PitchTrack, Retune};
 
 const RATE: u32 = 48_000;
 
@@ -46,11 +46,8 @@ fn tune(audio: &[f32], track: &PitchTrack, edits: &[Retune]) -> Vec<f32> {
 
 fn edit(from: usize, to: usize, semitones: f32) -> Retune {
     Retune {
-        from,
-        to,
         semitones,
-        drift: 0.0,
-        vibrato: 1.0,
+        ..Retune::of(from, to)
     }
 }
 
@@ -164,4 +161,117 @@ fn it_can_be_cancelled() {
         retune(&[&audio], RATE, &track, &shifts, &mut |_| false),
         Err(Cancelled)
     );
+}
+
+fn apply(audio: &[f32], track: &PitchTrack, edits: &[Retune]) -> Vec<f32> {
+    let plan = track.plan(edits);
+    retune_to(&[audio], RATE, track, &plan, &mut |_| true)
+        .unwrap()
+        .remove(0)
+}
+
+/// A voice on one note with a formant at 800 Hz: harmonics of 150 Hz, loudest
+/// near it.
+fn vowel(secs: f64) -> Vec<f32> {
+    (0..(secs * f64::from(RATE)) as usize)
+        .map(|i| {
+            let t = i as f64 / f64::from(RATE);
+            (1..30)
+                .map(|h| {
+                    let f = 150.0 * f64::from(h);
+                    let level = 0.15 * (-((f - 800.0) / 250.0).powi(2)).exp() + 0.004;
+                    level * (std::f64::consts::TAU * f * t).sin()
+                })
+                .sum::<f64>() as f32
+        })
+        .collect()
+}
+
+/// Where the weight of the spectrum up to 3 kHz lies, in hertz.
+fn centroid(audio: &[f32]) -> f64 {
+    let part = &audio[RATE as usize / 2..RATE as usize / 2 + 9600];
+    let (mut sum, mut weight) = (0.0, 0.0);
+    for k in 1..600 {
+        let f = f64::from(k) * 5.0;
+        let (mut re, mut im) = (0.0f64, 0.0f64);
+        for (i, &x) in part.iter().enumerate() {
+            let w = 0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / part.len() as f64).cos();
+            let a = std::f64::consts::TAU * f * i as f64 / f64::from(RATE);
+            re += f64::from(x) * w * a.cos();
+            im += f64::from(x) * w * a.sin();
+        }
+        let power = re * re + im * im;
+        sum += f * power;
+        weight += power;
+    }
+    sum / weight
+}
+
+#[test]
+fn formants_move_and_the_pitch_stays() {
+    let audio = vowel(1.5);
+    let track = follow(&audio);
+    let was = pitch_between(&track, 0.3, 1.2);
+    let before = centroid(&audio);
+    for semitones in [-4.0f32, 4.0] {
+        let e = Retune {
+            formant: semitones,
+            ..Retune::of(0, track.pitch.len())
+        };
+        let out = apply(&audio, &track, &[e]);
+        let pitch = pitch_between(&follow(&out), 0.3, 1.2);
+        assert!((pitch - was).abs() < 0.1, "{pitch} from {was}");
+        let ratio = centroid(&out) / before;
+        let want = 2f64.powf(f64::from(semitones) / 12.0);
+        assert!((ratio / want - 1.0).abs() < 0.08, "{ratio} for {want}");
+    }
+}
+
+#[test]
+fn gain_is_for_its_note_alone() {
+    let audio = sing(1.5, |_| Some(57.0));
+    let track = follow(&audio);
+    let e = Retune {
+        gain_db: -12.0,
+        ..Retune::of(50, 100)
+    };
+    let out = apply(&audio, &track, &[e]);
+    let part = |a: &[f32], from: f64, to: f64| {
+        rms(&a[(from * f64::from(RATE)) as usize..(to * f64::from(RATE)) as usize])
+    };
+    let ratio = part(&out, 0.6, 0.9) / part(&audio, 0.6, 0.9);
+    assert!((ratio - 0.251).abs() < 0.01, "{ratio}");
+    assert_eq!(out[..20_000], audio[..20_000]);
+    assert!((part(&out, 1.1, 1.4) / part(&audio, 1.1, 1.4) - 1.0).abs() < 1e-3);
+}
+
+#[test]
+fn a_drawn_curve_is_followed() {
+    let audio = sing(2.0, |t| Some(57.0 + 0.3 * (t * 35.0).sin()));
+    let track = follow(&audio);
+    // Up three semitones over the note.
+    let e = Retune {
+        curve: vec![57.0, 60.0],
+        ..Retune::of(0, 200)
+    };
+    let out = follow(&apply(&audio, &track, &[e]));
+    for (at, want) in [(0.4, 57.6), (1.0, 58.5), (1.6, 59.4)] {
+        let got = pitch_between(&out, at - 0.05, at + 0.05);
+        assert!((got - want).abs() < 0.25, "{got} at {at}, not {want}");
+    }
+}
+
+#[test]
+fn a_glide_leaves_from_the_note_before() {
+    let audio = sing(2.0, |t| Some(if t < 1.0 { 55.0 } else { 62.0 }));
+    let track = follow(&audio);
+    let e = Retune {
+        glide: 40,
+        ..Retune::of(100, 200)
+    };
+    let out = follow(&apply(&audio, &track, &[e]));
+    let half_way = pitch_between(&out, 1.17, 1.23);
+    assert!((half_way - 58.5).abs() < 0.6, "{half_way}");
+    assert!((pitch_between(&out, 1.6, 1.9) - 62.0).abs() < 0.1);
+    assert!((pitch_between(&out, 0.5, 0.9) - 55.0).abs() < 0.1);
 }
