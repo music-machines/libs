@@ -9,6 +9,10 @@ Audio libraries in Rust and TypeScript from
 - drive an audio engine from a separate UI over JSON-RPC
 - draw waveforms in a browser or Electron app
 
+The canonical public home of this project is
+[tangled.org/openmusic.tngl.sh/libs](https://tangled.org/openmusic.tngl.sh/libs);
+the GitHub repository is a mirror.
+
 ## Maturity
 
 This is early software. APIs will change, and nothing is published to crates.io
