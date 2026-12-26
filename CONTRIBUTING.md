@@ -139,5 +139,4 @@ requirement. Only add dependencies whose licenses are compatible.
 The sign-off isn't checked automatically yet. Maintainers check it by hand during
 review, and will ask you to add it if it's missing.
 
-Please also follow the [Code of Conduct](CODE_OF_CONDUCT.md). Report security
-problems as described in [SECURITY.md](SECURITY.md), not in a public issue.
+Please also follow the [Code of Conduct](CODE_OF_CONDUCT.md).
