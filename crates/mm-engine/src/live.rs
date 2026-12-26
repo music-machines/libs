@@ -20,7 +20,7 @@ use crate::hardware::{HardwareOuts, MAX_SEND_BLOCK};
 use mm_graph::Compiled;
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::tape::{Tape, MAX_SHUTTLE, MAX_SPEED, MIN_SPEED};
+use crate::tape::{Tape, MAX_SHUTTLE, MAX_SPEED, MAX_TRIM, MIN_SPEED};
 use crate::Stats;
 
 /// Play/pause state and the playhead, shared between threads.
@@ -58,6 +58,7 @@ pub struct Transport {
     // How fast the timeline plays, and the two ways of hearing it while the
     // playhead is wound or dragged. Speeds are f64 bits.
     speed: AtomicU64,
+    follow: AtomicU64,
     shuttle: AtomicU64,
     scrub: AtomicU64,
 }
@@ -94,6 +95,7 @@ impl Transport {
             run_start: AtomicU64::new(0),
             looped: AtomicBool::new(false),
             speed: AtomicU64::new(1.0f64.to_bits()),
+            follow: AtomicU64::new(0),
             shuttle: AtomicU64::new(0.0f64.to_bits()),
             scrub: AtomicU64::new(u64::MAX),
         }
@@ -282,6 +284,23 @@ impl Transport {
     }
     pub fn speed(&self) -> f64 {
         f64::from_bits(self.speed.load(Ordering::Acquire))
+    }
+
+    /// Follow another machine's time: play at `rate` times the speed, a trim
+    /// that may be changed every callback without a break in the sound. While
+    /// one is set the sound is resampled, even at 1; `None` stops following.
+    pub fn set_follow(&self, rate: Option<f64>) {
+        let bits = rate
+            .filter(|r| r.is_finite())
+            .map_or(0, |r| r.clamp(1.0 - MAX_TRIM, 1.0 + MAX_TRIM).to_bits());
+        self.follow.store(bits, Ordering::Release);
+    }
+
+    /// The trim set by [`set_follow`](Self::set_follow).
+    pub fn follow(&self) -> Option<f64> {
+        Some(self.follow.load(Ordering::Acquire))
+            .filter(|&bits| bits != 0)
+            .map(f64::from_bits)
     }
 
     /// Wind the playhead at this many times playing speed, backwards if
@@ -526,6 +545,7 @@ impl GraphPlayer {
                 self.transport.set_clock(t0, 0, 0);
                 let ch = self.channels;
                 self.tape.jog(graph, &self.transport, data, ch, started);
+                self.hardware.clear();
             }
             (Some(graph), true) => {
                 let ch = self.channels;
@@ -560,8 +580,9 @@ impl GraphPlayer {
                         Ordering::Acquire,
                     );
                 }
-                let speed = self.transport.speed();
-                if speed == 1.0 {
+                let follow = self.transport.follow();
+                let speed = self.transport.speed() * follow.unwrap_or(1.0);
+                if speed == 1.0 && follow.is_none() {
                     self.tape.stop();
                 } else if done < frames {
                     pos = self.tape.play(
@@ -574,6 +595,9 @@ impl GraphPlayer {
                         loop_range,
                         self.next_position != Some(first),
                     );
+                    // The tape renders ahead and resamples: what was sent to
+                    // the hardware meanwhile is not in step, so is left out.
+                    self.hardware.clear();
                     done = frames;
                 }
                 while done < frames {

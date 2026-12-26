@@ -79,6 +79,11 @@ impl HardwareOuts {
         }
     }
 
+    /// Forget what was added.
+    pub fn clear(&self) {
+        self.0.used.store(0, Ordering::Relaxed);
+    }
+
     /// Mix what was added into `frames` frames of an interleaved device buffer,
     /// and empty it for the next block. Channels the device lacks are dropped.
     pub fn drain_into(&self, data: &mut [f32], channels: usize, frames: usize) {

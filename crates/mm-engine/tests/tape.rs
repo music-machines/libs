@@ -186,3 +186,29 @@ fn nothing_is_allocated_on_the_audio_thread() {
     assert_eq!(n, 0);
     assert!(mm_testing::count_allocations(|| drop(vec![1u8])) > 0);
 }
+
+/// A follower's trim is changed every callback: the sound carries on through
+/// every change, at 1 too.
+#[test]
+fn a_following_trim_moves_the_playhead_smoothly() {
+    let (mut p, _h, t) = setup();
+    t.seek(1000);
+    t.play();
+    let mut heard = hear(&mut p, 512, 512);
+    for rate in [1.0, 1.02, 1.0, 0.98, 1.0] {
+        t.set_follow(Some(rate));
+        heard.extend(hear(&mut p, 512, 512));
+    }
+    // No frame is skipped or repeated: each step is about one frame.
+    for (i, pair) in heard.windows(2).enumerate() {
+        let step = pair[1] - pair[0];
+        assert!((0.97..1.03).contains(&step), "{i}: {step}");
+    }
+    let played: f64 = 512.0 * (2.0 + 1.02 + 1.0 + 0.98 + 1.0);
+    assert!((t.position() as f64 - 1000.0 - played).abs() <= 1.0);
+    // Out of range is held at the limit, and `None` ends it.
+    t.set_follow(Some(3.0));
+    assert_eq!(t.follow(), Some(1.0 + mm_engine::MAX_TRIM));
+    t.set_follow(None);
+    assert_eq!(t.follow(), None);
+}

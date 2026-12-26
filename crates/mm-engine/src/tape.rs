@@ -11,6 +11,8 @@ use crate::live::{LoopRange, Transport};
 /// The slowest and fastest the timeline plays.
 pub const MIN_SPEED: f64 = 0.25;
 pub const MAX_SPEED: f64 = 4.0;
+/// The furthest a following transport is trimmed from its speed.
+pub const MAX_TRIM: f64 = 0.05;
 /// The fastest the playhead is wound or dragged, either way.
 pub const MAX_SHUTTLE: f64 = 8.0;
 /// How far a snippet's pitch follows the winding; past this it skips ahead

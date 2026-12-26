@@ -31,7 +31,7 @@ pub use record::{
 pub use settings::{
     choose_input, choose_output, settings_path, AudioActual, AudioSettings, AudioState, Choice,
 };
-pub use tape::{MAX_SHUTTLE, MAX_SPEED, MIN_SPEED};
+pub use tape::{MAX_SHUTTLE, MAX_SPEED, MAX_TRIM, MIN_SPEED};
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
