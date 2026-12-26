@@ -131,6 +131,9 @@ impl Node for MonitorFeed {
 pub struct ReturnFeed {
     inner: MonitorFeed,
     primed: bool,
+    /// The longest read so far. What is held waiting goes by it, so that a
+    /// reader that splits its blocks sees the same delay as one that does not.
+    span: usize,
 }
 
 pub(crate) fn return_feed(channels: RecordChannels, block: Arc<AtomicUsize>) -> (Feed, ReturnFeed) {
@@ -141,6 +144,7 @@ pub(crate) fn return_feed(channels: RecordChannels, block: Arc<AtomicUsize>) -> 
         ReturnFeed {
             inner,
             primed: false,
+            span: 0,
         },
     )
 }
@@ -150,11 +154,12 @@ impl ReturnFeed {
     /// an input callback and a block are waiting. Real-time safe.
     pub fn read(&mut self, left: &mut [f32], right: &mut [f32]) {
         let frames = left.len().min(right.len());
-        let hold = self.inner.block.load(Ordering::Relaxed) + frames;
+        self.span = self.span.max(frames);
+        let hold = self.inner.block.load(Ordering::Relaxed) + self.span;
         let ring = &mut self.inner.ring;
         let mut have = ring.slots() / 2;
         // Nothing was reading for a while: what piled up is from then.
-        if have > hold + frames.max(hold) {
+        if have > 2 * hold {
             for _ in 0..(have - hold) * 2 {
                 let _ = ring.pop();
             }
