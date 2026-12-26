@@ -60,15 +60,27 @@ pub fn downbeats(
         .map(|a| (a - mean) / spread.max(1e-9))
         .collect();
     let found = fit(&unit);
-    let (mut on, mut off) = ((0.0, 0usize), (0.0, 0usize));
-    for (a, &down) in accent.iter().zip(&found) {
-        let side = if down { &mut on } else { &mut off };
-        side.0 += a;
-        side.1 += 1;
-    }
     progress(1.0);
-    let clear = on.1 > 0 && off.1 > 0 && on.0 / on.1 as f64 - off.0 / off.1 as f64 > CLEAR;
+    let clear = stands_out(&accent, &found);
     Ok(if clear { found } else { vec![false; n] })
+}
+
+/// Whether the downbeats really are accented: by enough on the whole, and in
+/// most bars, not only where one loud beat carries the average.
+fn stands_out(accent: &[f64], found: &[bool]) -> bool {
+    let starts: Vec<usize> = (0..found.len()).filter(|&i| found[i]).collect();
+    let (mut margin, mut bars, mut over) = (0.0, 0usize, 0usize);
+    for (k, &start) in starts.iter().enumerate() {
+        let end = starts.get(k + 1).copied().unwrap_or(accent.len());
+        if end - start < 2 {
+            continue;
+        }
+        let rest = accent[start + 1..end].iter().sum::<f64>() / (end - start - 1) as f64;
+        margin += accent[start] - rest;
+        over += usize::from(accent[start] - rest > CLEAR / 2.0);
+        bars += 1;
+    }
+    bars > 0 && margin / bars as f64 > CLEAR && over * 4 >= bars * 3
 }
 
 /// How strongly each beat is accented.
@@ -80,21 +92,18 @@ fn accents(
 ) -> Result<Vec<f64>, Cancelled> {
     let frames = channels[0].len();
     let rate = f64::from(sample_rate);
-    let size = WINDOW
-        << (sample_rate
-            .div_ceil(48_000)
-            .next_power_of_two()
-            .ilog2());
+    let size = WINDOW << (sample_rate.div_ceil(48_000).next_power_of_two().ilog2());
     let fft = FftPlanner::<f32>::new().plan_fft_forward(size);
     let window: Vec<f32> = (0..size)
-        .map(|i| {
-            (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / size as f64).cos()) as f32
-        })
+        .map(|i| (0.5 - 0.5 * (std::f64::consts::TAU * i as f64 / size as f64).cos()) as f32)
         .collect();
     let mono: Vec<f32> = (0..frames)
         .map(|i| channels.iter().map(|c| c[i]).sum::<f32>() / channels.len() as f32)
         .collect();
-    let mut gaps: Vec<usize> = beats.windows(2).map(|w| w[1].saturating_sub(w[0])).collect();
+    let mut gaps: Vec<usize> = beats
+        .windows(2)
+        .map(|w| w[1].saturating_sub(w[0]))
+        .collect();
     gaps.sort_unstable();
     let usual = gaps[gaps.len() / 2];
     let attack = (ATTACK_SECS * rate) as usize;
@@ -152,18 +161,23 @@ fn accents(
     let change: Vec<f64> = (0..n)
         .map(|i| match i {
             0 => f64::NAN,
-            _ => 1.0 - (0..12).map(|k| chroma[i][k] * chroma[i - 1][k]).sum::<f64>(),
+            _ => {
+                1.0 - (0..12)
+                    .map(|k| chroma[i][k] * chroma[i - 1][k])
+                    .sum::<f64>()
+            }
         })
         .collect();
     // Standard scores, with a floor under the spread so that beats that are all
     // alike do not have their noise blown up into accents.
-    let score = |values: &[f64], floor: f64| -> Vec<f64> {
+    let score = |values: &[f64], floor: f64, at_least: f64| -> Vec<f64> {
         let known: Vec<f64> = values.iter().copied().filter(|v| v.is_finite()).collect();
         let mean = known.iter().sum::<f64>() / known.len().max(1) as f64;
         let spread = (known.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
             / known.len().max(1) as f64)
             .sqrt()
             .max(floor * mean.abs())
+            .max(at_least)
             .max(1e-6);
         values
             .iter()
@@ -176,12 +190,18 @@ fn accents(
             })
             .collect()
     };
-    let low = score(&low, 0.25);
-    let loud = score(&loud, 0.2);
+    // A low end that is slight beside the whole of a hit varies by chance.
+    let level = loud.iter().sum::<f64>() / n as f64;
+    let low = score(&low, 0.25, 0.25 * level);
+    let loud = score(&loud, 0.2, 0.0);
     // Harmony that hardly moves says nothing.
-    let moves = change.iter().copied().filter(|c| c.is_finite()).fold(0.0, f64::max);
+    let moves = change
+        .iter()
+        .copied()
+        .filter(|c| c.is_finite())
+        .fold(0.0, f64::max);
     let change = if moves > 0.05 {
-        score(&change, 0.5)
+        score(&change, 0.5, 0.05)
     } else {
         vec![0.0; n]
     };
@@ -220,9 +240,7 @@ fn fit(accent: &[f64]) -> Vec<bool> {
         .flat_map(|(m, &(len, _))| (0..len).map(move |at| (m, at)))
         .collect();
     let shapes: Vec<Vec<f64>> = METERS.iter().map(|&(len, _)| shape(len)).collect();
-    let index = |m: usize, at: usize| {
-        METERS[..m].iter().map(|&(len, _)| len).sum::<usize>() + at
-    };
+    let index = |m: usize, at: usize| METERS[..m].iter().map(|&(len, _)| len).sum::<usize>() + at;
     let emit = |i: usize, (m, at): (usize, usize)| {
         -0.5 * (accent[i] - shapes[m][at]).powi(2) - METERS[m].1
     };
