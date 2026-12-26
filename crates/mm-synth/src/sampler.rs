@@ -5,7 +5,10 @@ use mm_midi::{Instrument, MidiMessage};
 
 use crate::env::{AdsrParams, EnvCoefs, Envelope};
 use crate::native::{Mode, Svf, SvfCoefs};
-use crate::voices::{choose_voice, pan_gains, ChannelState, HasMeta, VoiceMeta, VIBRATO_HZ};
+use crate::voices::{
+    choose_voice, pan_gains, ChannelState, HasMeta, NoteExpression, VoiceMeta, PRESSURE_LIFT,
+    PRESSURE_OCTAVES, TIMBRE_OCTAVES, VIBRATO_HZ,
+};
 
 /// Frames between pitch updates.
 const CONTROL_PERIOD: usize = 32;
@@ -180,6 +183,10 @@ pub struct SamplerParams {
     pub amp: AdsrParams,
     pub gain: f32,
     pub bend_range: f32,
+    /// MPE, with this bend range on the member channels. Each note then follows
+    /// its own channel's bend, its pressure makes it louder and its zone's
+    /// filter, if it has one, brighter, and CC 74 opens or closes that filter.
+    pub mpe: Option<f32>,
 }
 
 impl Default for SamplerParams {
@@ -189,6 +196,7 @@ impl Default for SamplerParams {
             amp: AdsrParams::new(0.002, 0.0, 1.0, 0.15),
             gain: 0.5,
             bend_range: 2.0,
+            mpe: None,
         }
     }
 }
@@ -231,6 +239,8 @@ impl Block {
 
 struct Voice {
     meta: VoiceMeta,
+    /// Followed while the key is down, then kept for the release.
+    expression: NoteExpression,
     zone: usize,
     env: Envelope,
     pos: f64,
@@ -287,6 +297,10 @@ pub struct Sampler {
 impl Sampler {
     pub fn new(zones: Vec<Zone>, params: SamplerParams, sample_rate: u32) -> Self {
         let env_c = EnvCoefs::new(params.amp, sample_rate as f32);
+        let channels = ChannelState {
+            mpe: params.mpe,
+            ..ChannelState::default()
+        };
         let choke = AdsrParams {
             release: CHOKE,
             ..params.amp
@@ -294,6 +308,7 @@ impl Sampler {
         let voices = (0..params.voices.max(1))
             .map(|_| Voice {
                 meta: VoiceMeta::idle(),
+                expression: NoteExpression::NONE,
                 zone: 0,
                 env: Envelope::new(),
                 pos: 0.0,
@@ -319,7 +334,7 @@ impl Sampler {
             zones,
             sample_rate: sample_rate as f64,
             voices,
-            channels: ChannelState::default(),
+            channels,
             lfo: 0.0,
             until_control: 0,
             counter: 0,
@@ -392,7 +407,6 @@ impl Sampler {
         v: &mut Voice,
         sample_rate: f32,
     ) {
-        let c = (v.meta.channel & 15) as usize;
         let lfo = zone.lfo.unwrap_or_default();
         let grown = if lfo.fade_in > 0.0 {
             (v.age / lfo.fade_in).min(1.0)
@@ -400,19 +414,32 @@ impl Sampler {
             1.0
         };
         let swing = (v.lfo_phase * std::f32::consts::TAU).sin() * grown;
-        let semitones = ch.pitch(v.meta.channel, vibrato) + lfo.pitch_cents * swing / 100.0;
+        if v.meta.note_down || v.meta.pedal_held {
+            v.expression = ch.expression(v.meta.channel);
+        }
+        let x = v.expression;
+        let semitones =
+            ch.pitch(v.meta.channel, vibrato) + x.bend + lfo.pitch_cents * swing / 100.0;
         v.step = v.base_step * (f64::from(semitones) / 12.0).exp2();
-        let (pl, pr) = pan_gains((zone.pan + ch.pan[c]).clamp(-1.0, 1.0));
+        let (pl, pr) = pan_gains((zone.pan + ch.position(v.meta.channel)).clamp(-1.0, 1.0));
         // Tremolo only ever takes level away.
         let dip = 1.0 - lfo.tremolo.clamp(0.0, 1.0) * (0.5 * grown - 0.5 * swing);
-        let g = v.velocity * p.gain * zone.gain * ch.volume[c] * std::f32::consts::SQRT_2 * dip;
+        let g = v.velocity
+            * p.gain
+            * zone.gain
+            * ch.level(v.meta.channel)
+            * std::f32::consts::SQRT_2
+            * dip
+            * (1.0 + PRESSURE_LIFT * x.pressure);
         v.gain_l = g * pl;
         v.gain_r = g * pr;
         if let Some(f) = zone.filter {
             let octaves = f.key_track * (f32::from(v.meta.key) - f32::from(zone.root_key)) / 12.0
                 + f.velocity_octaves * (v.velocity - 1.0)
                 + f.env_octaves * v.filter_env.level()
-                + lfo.filter_octaves * swing;
+                + lfo.filter_octaves * swing
+                + PRESSURE_OCTAVES * x.pressure
+                + TIMBRE_OCTAVES * x.timbre;
             v.filter = SvfCoefs::new(f.cutoff_hz * octaves.exp2(), f.resonance, sample_rate);
         }
     }
@@ -464,6 +491,8 @@ impl Sampler {
         v.base_step = (semis / 12.0).exp2() * z.sample.sample_rate as f64 / self.sample_rate;
         v.env.note_on();
         v.velocity = velocity as f32 / 127.0;
+        // What its channel was set to before the key went down.
+        v.expression = self.channels.expression(channel);
         Self::update_voice(&self.channels, self.lfo, &self.p, z, v, rate);
         Self::report(&self.feed, &self.zones, i, v);
     }
@@ -477,7 +506,7 @@ impl Sampler {
     }
 
     fn note_off(&mut self, channel: u8, key: u8) {
-        let pedal = self.channels.sustain[(channel & 15) as usize];
+        let pedal = self.channels.held(channel);
         for v in &mut self.voices {
             if v.meta.active
                 && v.meta.note_down
@@ -526,16 +555,18 @@ impl Instrument for Sampler {
                 _ => {
                     if let Some(ch) = self.channels.control(channel, controller, value) {
                         for v in &mut self.voices {
-                            if v.meta.active && v.meta.pedal_held && v.meta.channel == ch & 15 {
+                            let lifted = self.channels.pedal_of(ch, v.meta.channel);
+                            if v.meta.active && v.meta.pedal_held && lifted {
                                 Self::release(v);
                             }
                         }
                     }
                 }
             },
-            MidiMessage::ProgramChange { .. }
-            | MidiMessage::ChannelPressure { .. }
-            | MidiMessage::PolyPressure { .. } => {}
+            MidiMessage::ChannelPressure { channel, value } => {
+                self.channels.set_pressure(channel, value);
+            }
+            MidiMessage::ProgramChange { .. } | MidiMessage::PolyPressure { .. } => {}
         }
     }
 

@@ -58,6 +58,17 @@ fn drive(inst: &mut dyn Instrument) {
                 value: (round % 128) as u8,
             }),
             13 => inst.all_notes_off(),
+            15 => {
+                inst.event(MidiMessage::ChannelPressure {
+                    channel: 1,
+                    value: (round % 128) as u8,
+                });
+                inst.event(MidiMessage::ControlChange {
+                    channel: 2,
+                    controller: 74,
+                    value: (round % 128) as u8,
+                });
+            }
             _ => {}
         }
         for chunk in [1usize, 7, 64, 228] {
@@ -76,6 +87,7 @@ fn synth_never_allocates() {
             voices: 3,
             osc1: Waveform::Square,
             osc2: Waveform::Triangle,
+            mpe: Some(48.0),
             ..SynthParams::default()
         },
     ] {
