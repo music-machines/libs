@@ -35,7 +35,7 @@ use anyhow::{anyhow, bail, Context, Result};
 use mm_media::{AssetId, AssetStore};
 use rtrb::{Consumer, Producer, RingBuffer};
 
-use crate::feed::{feed, Feed, Feeds, MonitorFeed, MAX_FEEDS};
+use crate::feed::{feed, return_feed, Feed, Feeds, MonitorFeed, ReturnFeed, MAX_FEEDS};
 use crate::live::Transport;
 
 const IDLE: u32 = 0;
@@ -305,10 +305,11 @@ impl InputProcessor {
 
         self.shared.block.store(frames, Ordering::Relaxed);
         self.feeds.update();
-        if self.shared.monitor.load(Ordering::Relaxed) {
+        let monitoring = self.shared.monitor.load(Ordering::Relaxed);
+        if monitoring {
             self.monitor(input, frames);
-            self.feeds.write(input, ch);
         }
+        self.feeds.write(input, ch, monitoring);
 
         // Acknowledge start and stop requests.
         let mut offset = 0usize;
@@ -813,6 +814,22 @@ impl Recorder {
             bail!("the input has {} channels", self.device_channels);
         }
         let (feed, node) = feed(channels, self.shared.block.clone());
+        self.feeds
+            .push(feed)
+            .map_err(|_| anyhow!("too many monitor feeds"))?;
+        Ok(node)
+    }
+
+    /// These device channels as the return from outboard gear, to be read by
+    /// a node of a graph the output plays. It does not follow
+    /// [`set_monitor`](Self::set_monitor).
+    pub fn return_feed(&mut self, channels: RecordChannels) -> Result<ReturnFeed> {
+        while self.ended.pop().is_ok() {}
+        let (left, right) = channels.pair();
+        if left.max(right) >= self.device_channels {
+            bail!("the input has {} channels", self.device_channels);
+        }
+        let (feed, node) = return_feed(channels, self.shared.block.clone());
         self.feeds
             .push(feed)
             .map_err(|_| anyhow!("too many monitor feeds"))?;

@@ -42,6 +42,20 @@ fn input_callback_does_not_allocate() {
         drop(feed);
         assert_eq!(count_allocations(|| input.process(&block)), 0, "ended");
 
+        // A return from outboard gear, read as it is filled.
+        let mut back = rec.return_feed(channels).unwrap();
+        let (mut l, mut r) = ([0.0; 256], [0.0; 256]);
+        input.process(&block);
+        let n = count_allocations(|| {
+            for _ in 0..200 {
+                input.process(&block);
+                back.read(&mut l, &mut r);
+            }
+        });
+        assert_eq!(n, 0, "returning");
+        drop(back);
+        input.process(&block);
+
         // Armed for a punch-in far in the future.
         rec.start(StartAt::Frame(u64::MAX / 2)).unwrap();
         assert_eq!(count_allocations(|| input.process(&block)), 0, "armed");

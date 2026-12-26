@@ -6,7 +6,9 @@
 pub mod backend;
 pub mod devices;
 mod feed;
+mod hardware;
 pub mod input;
+pub mod latency;
 pub mod live;
 pub mod rates;
 pub mod record;
@@ -15,7 +17,8 @@ mod tape;
 
 pub use backend::{open_with_settings, Backend, MakeGraph, Mock, System};
 pub use devices::{system_devices, AudioDevice, AudioDevices};
-pub use feed::MonitorFeed;
+pub use feed::{MonitorFeed, ReturnFeed};
+pub use hardware::{HardwareOuts, MAX_OUTPUTS, MAX_SEND_BLOCK};
 pub use input::{
     list_input_devices, open_input, play_monitor, play_monitor_on, InputDeviceInfo, InputOptions,
     MonitorOutput, RecordingInput,
@@ -87,6 +90,9 @@ pub struct Config {
     /// Requested sample rate. `None` = the device default. Fails if the device
     /// cannot run at it; see [`output_sample_rates`].
     pub sample_rate: Option<u32>,
+    /// Output channels wanted, for sends to hardware: a device whose usual
+    /// configuration has fewer is opened with more if it can. 0 for as usual.
+    pub min_channels: u16,
     /// Synthetic DSP load as a fraction of the buffer period (0.0..), for stress testing.
     pub load: f32,
     /// For `play_graph`: leave the transport paused until told to play.
@@ -102,6 +108,7 @@ impl Config {
             device: None,
             buffer_frames: None,
             sample_rate: None,
+            min_channels: 0,
             load: 0.0,
             start_paused: false,
             freq: 440.0,
@@ -245,6 +252,24 @@ fn open_output(cfg: &Config) -> Result<Output> {
             })
             .ok_or_else(|| rates::no_such_rate("output device", rate, &ranges))?
             .with_sample_rate(cpal::SampleRate(rate));
+    }
+    if cfg.min_channels > supported.channels() {
+        // The fewest channels that are enough, at the same rate. Without such
+        // a configuration the sends past the device's channels are not heard.
+        let rate = supported.sample_rate();
+        let more = device
+            .supported_output_configs()?
+            .filter(|c| {
+                c.sample_format() == cpal::SampleFormat::F32
+                    && c.channels() >= cfg.min_channels
+                    && usize::from(c.channels()) <= hardware::MAX_OUTPUTS
+                    && c.min_sample_rate() <= rate
+                    && rate <= c.max_sample_rate()
+            })
+            .min_by_key(|c| c.channels());
+        if let Some(more) = more {
+            supported = more.with_sample_rate(rate);
+        }
     }
     if supported.sample_format() != cpal::SampleFormat::F32 {
         return Err(anyhow!(

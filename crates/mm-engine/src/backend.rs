@@ -119,7 +119,8 @@ impl Mock {
         self.lock().refuses.push(name.into());
     }
 
-    /// Run one callback of the open stream into `output` (interleaved stereo).
+    /// Run one callback of the open stream into `output` (interleaved, as many
+    /// channels as the device has).
     pub fn step(&self, output: &mut [f32]) {
         if let Some((player, ..)) = &mut self.lock().open {
             player.process(output);
@@ -151,7 +152,7 @@ impl Backend for Mock {
             return Err(anyhow!("{} does not run at {rate} Hz", device.name));
         }
         let stats = Arc::new(Stats::default());
-        let (player, mut graph, transport) = live::channel(rate, 2, stats.clone());
+        let (player, mut graph, transport) = live::channel(rate, device.channels, stats.clone());
         graph.publish(make(rate)?);
         if !config.start_paused {
             transport.play();
@@ -163,7 +164,7 @@ impl Backend for Mock {
                 host: device.host,
                 name: device.name,
                 sample_rate: rate,
-                channels: 2,
+                channels: device.channels,
                 buffer_frames: config.buffer_frames,
             },
             stats,

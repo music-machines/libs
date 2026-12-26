@@ -29,6 +29,8 @@ pub(crate) struct Feed {
     ring: Producer<f32>,
     left: usize,
     right: usize,
+    /// Written whether or not the input is being monitored.
+    always: bool,
 }
 
 pub(crate) fn feed(channels: RecordChannels, block: Arc<AtomicUsize>) -> (Feed, MonitorFeed) {
@@ -38,6 +40,7 @@ pub(crate) fn feed(channels: RecordChannels, block: Arc<AtomicUsize>) -> (Feed, 
         ring: tx,
         left: left as usize,
         right: right as usize,
+        always: false,
     };
     (feed, MonitorFeed { ring: rx, block })
 }
@@ -74,11 +77,15 @@ impl Feeds {
         }
     }
 
-    /// Give every feed its channels of `input`. A feed nothing is reading
-    /// loses the buffer once it is full. Real-time safe.
-    pub(crate) fn write(&mut self, input: &[f32], channels: usize) {
+    /// Give every feed its channels of `input`; with monitoring off, only the
+    /// feeds of returns. A feed nothing is reading loses the buffer once it is
+    /// full. Real-time safe.
+    pub(crate) fn write(&mut self, input: &[f32], channels: usize, monitoring: bool) {
         let frames = input.len() / channels;
         for feed in self.held.iter_mut().flatten() {
+            if !(monitoring || feed.always) {
+                continue;
+            }
             let (l, r) = (feed.left, feed.right);
             if let Ok(chunk) = feed.ring.write_chunk_uninit(frames * 2) {
                 chunk.fill_from_iter(
@@ -112,6 +119,54 @@ impl Node for MonitorFeed {
             };
             output.l[i] = l;
             output.r[i] = r;
+        }
+    }
+}
+
+/// One stereo pair of the input coming back from outboard gear; see
+/// [`Recorder::return_feed`](crate::record::Recorder::return_feed). Unlike a
+/// [`MonitorFeed`] it plays whether monitoring is on or not, and it holds the
+/// same amount waiting every time, so the delay through it can be measured once
+/// and relied on. Dropping it ends the feed.
+pub struct ReturnFeed {
+    inner: MonitorFeed,
+    primed: bool,
+}
+
+pub(crate) fn return_feed(channels: RecordChannels, block: Arc<AtomicUsize>) -> (Feed, ReturnFeed) {
+    let (mut feed, inner) = feed(channels, block);
+    feed.always = true;
+    (
+        feed,
+        ReturnFeed {
+            inner,
+            primed: false,
+        },
+    )
+}
+
+impl ReturnFeed {
+    /// Fill `left` and `right`, which are as long as each other: silence until
+    /// an input callback and a block are waiting. Real-time safe.
+    pub fn read(&mut self, left: &mut [f32], right: &mut [f32]) {
+        let frames = left.len().min(right.len());
+        let hold = self.inner.block.load(Ordering::Relaxed) + frames;
+        let ring = &mut self.inner.ring;
+        let mut have = ring.slots() / 2;
+        // Nothing was reading for a while: what piled up is from then.
+        if have > hold + frames.max(hold) {
+            for _ in 0..(have - hold) * 2 {
+                let _ = ring.pop();
+            }
+            have = hold;
+        }
+        self.primed = (self.primed && have >= frames) || have >= hold;
+        for (l, r) in left.iter_mut().zip(right) {
+            (*l, *r) = if self.primed {
+                (ring.pop().unwrap_or(0.0), ring.pop().unwrap_or(0.0))
+            } else {
+                (0.0, 0.0)
+            };
         }
     }
 }

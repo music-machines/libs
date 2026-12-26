@@ -552,3 +552,34 @@ fn a_feed_carries_its_channels_into_a_graph() {
         input.process(&signal);
     }
 }
+
+#[test]
+fn a_return_feed_needs_no_monitoring_and_holds_the_same_delay() {
+    let dir = temp_dir("return");
+    let cfg = RecorderConfig::new(&dir);
+    let (mut rec, mut input) = Recorder::new(cfg, 48_000, 2).unwrap();
+    assert!(rec.return_feed(RecordChannels::Mono(2)).is_err());
+    let mut back = rec.return_feed(RecordChannels::Stereo(0, 1)).unwrap();
+    let (mut l, mut r) = ([0.0; 64], [0.0; 64]);
+
+    // Silent until a callback and a block are waiting.
+    input.process(&ramp(0, 64, 2));
+    back.read(&mut l, &mut r);
+    assert!(l.iter().all(|&s| s == 0.0));
+    input.process(&ramp(64, 64, 2));
+    back.read(&mut l, &mut r);
+    assert_eq!(l[0], ramp(0, 1, 2)[0]);
+    // And from then on it stays one block behind.
+    for block in 2..20 {
+        input.process(&ramp(block * 64, 64, 2));
+        back.read(&mut l, &mut r);
+        assert_eq!(l[0], ramp((block - 1) * 64, 1, 2)[0]);
+    }
+
+    // Unread for a while: it starts again from the newest, as far behind.
+    for block in 20..40 {
+        input.process(&ramp(block * 64, 64, 2));
+    }
+    back.read(&mut l, &mut r);
+    assert_eq!(l[0], ramp(38 * 64, 1, 2)[0]);
+}

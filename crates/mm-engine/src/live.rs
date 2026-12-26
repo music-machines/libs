@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI64, AtomicPtr, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use crate::hardware::{HardwareOuts, MAX_SEND_BLOCK};
 use mm_graph::Compiled;
 use rtrb::{Consumer, Producer, RingBuffer};
 
@@ -404,9 +405,16 @@ pub struct GraphHandle {
     mailbox: Arc<Mailbox>,
     monitor_mailbox: Arc<Mailbox>,
     retired: Consumer<Box<Compiled>>,
+    hardware: HardwareOuts,
 }
 
 impl GraphHandle {
+    /// Where nodes of the graphs given to this player send to other device
+    /// channels than the first two.
+    pub fn hardware(&self) -> HardwareOuts {
+        self.hardware.clone()
+    }
+
     /// Hand a new graph to the audio thread. If an earlier one was never picked
     /// up, it is replaced and freed here. Frees retired graphs too.
     pub fn publish(&mut self, graph: Compiled) {
@@ -450,6 +458,7 @@ pub struct GraphPlayer {
     monitor_mailbox: Arc<Mailbox>,
     monitor: Option<Box<Compiled>>,
     monitor_position: u64,
+    hardware: HardwareOuts,
     /// Where the next block of the timeline starts if nothing moves it.
     next_position: Option<u64>,
     tape: Tape,
@@ -468,6 +477,7 @@ pub fn channel(
 ) -> (GraphPlayer, GraphHandle, Arc<Transport>) {
     let mailbox = Arc::new(Mailbox::new());
     let monitor_mailbox = Arc::new(Mailbox::new());
+    let hardware = HardwareOuts::new();
     let (retire, retired) = RingBuffer::new(8);
     let transport = Arc::new(Transport::new());
     (
@@ -476,6 +486,7 @@ pub fn channel(
             retire,
             current: None,
             monitor_mailbox: monitor_mailbox.clone(),
+            hardware: hardware.clone(),
             monitor: None,
             monitor_position: 0,
             next_position: None,
@@ -489,6 +500,7 @@ pub fn channel(
         GraphHandle {
             mailbox,
             monitor_mailbox,
+            hardware,
             retired,
         },
         transport,
@@ -565,7 +577,7 @@ impl GraphPlayer {
                     done = frames;
                 }
                 while done < frames {
-                    let mut n = (frames - done).min(graph.max_block());
+                    let mut n = (frames - done).min(graph.max_block()).min(MAX_SEND_BLOCK);
                     // Stop each render at the loop end so the wrap lands on the exact frame.
                     let wrap = loop_range.filter(|r| pos < r.end);
                     if let Some(r) = wrap {
@@ -586,6 +598,7 @@ impl GraphPlayer {
                             frame[2..].fill(0.0);
                         }
                     }
+                    self.hardware.drain_into(&mut data[done * ch..], ch, n);
                     done += n;
                     pos += n as u64;
                     if let Some(r) = wrap {
@@ -630,7 +643,7 @@ impl GraphPlayer {
         let ch = self.channels;
         let mut done = 0;
         while done < frames {
-            let n = (frames - done).min(graph.max_block());
+            let n = (frames - done).min(graph.max_block()).min(MAX_SEND_BLOCK);
             let Ok(buf) = graph.process_at(self.monitor_position, n) else {
                 return;
             };
@@ -643,6 +656,7 @@ impl GraphPlayer {
                     frame[1] += buf.r[i];
                 }
             }
+            self.hardware.drain_into(&mut data[done * ch..], ch, n);
             done += n;
             self.monitor_position += n as u64;
         }
