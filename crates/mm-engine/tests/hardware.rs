@@ -46,8 +46,8 @@ fn a_node_sends_to_channels_the_output_does_not_use() {
     let mut out = vec![9.0f32; 4 * 200];
     mock.step(&mut out);
     // More than one graph block: every frame has it, once.
-    for frame in out.chunks_exact(4) {
-        assert_eq!(frame, [0.0, 0.0, 0.75, -0.25]);
+    for frame in out.as_chunks::<4>().0 {
+        assert_eq!(*frame, [0.0, 0.0, 0.75, -0.25]);
     }
     let _ = mock.devices();
 }
