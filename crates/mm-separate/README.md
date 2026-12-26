@@ -31,6 +31,11 @@ The first build downloads the ONNX Runtime library (through the `ort` crate).
 - Chunking and STFT framing follow Demucs' `apply.py` and the export notes at
   <https://github.com/Ryan5453/unblend/blob/main/onnx.md>.
 
+**Model weights are not part of this repository and are not covered by its licence.** The page they
+are downloaded from lists the `htdemucs` weight terms as "unlicensed": no licence has been granted
+with them. Find out whether you may use them before you do, above all for anything you distribute or
+sell.
+
 ## Tests
 
 `cargo test -p mm-separate` runs deterministic fake-model tests for the overlap-add (odd lengths,
