@@ -8,7 +8,8 @@
 //! - [`warp`] moves chosen moments to other times and keeps the pitch.
 //! - [`onsets`] finds where notes and hits begin, and [`tempo`] how fast they go.
 //! - [`track_pitch`] follows the pitch of one voice, and [`retune`] changes it.
-//! - [`beats`] finds where each beat of a performance falls.
+//! - [`beats`] finds where each beat of a performance falls, and [`downbeats`]
+//!   which of them begin a bar.
 //!
 //! Audio is one `Vec` per channel; all must be the same length. Channels are
 //! stretched together, so the phase between them, which places a sound in
@@ -16,6 +17,7 @@
 //! got from 0 to 1; returning `false` stops it with [`Cancelled`].
 
 mod beats;
+mod meter;
 mod modes;
 mod onsets;
 mod pitch;
@@ -25,6 +27,7 @@ mod tempo;
 mod vocoder;
 
 pub use beats::beats;
+pub use meter::downbeats;
 pub use modes::{warp_mode, Mode};
 pub use onsets::{onsets, Onset};
 pub use pitch::{retune, track_pitch, PitchNote, PitchTrack, Retune, MAX_PITCH_SHIFT};
