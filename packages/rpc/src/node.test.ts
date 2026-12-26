@@ -36,3 +36,11 @@ it("reports a program that cannot start, once", async () => {
   expect(error).toContain("cannot start /no/such/program");
   expect(calls).toBe(1);
 });
+
+it("hands over what the child writes to stderr when asked", async () => {
+  let heard = "";
+  await new Promise<void>((done) => {
+    startSidecar(process.execPath, ["-e", "process.stderr.write('oh no\\n')"], () => {}, () => setTimeout(done, 100), (t) => (heard += t));
+  });
+  expect(heard).toBe("oh no\n");
+});

@@ -8,14 +8,23 @@ export interface SidecarHandle {
   stop(): void;
 }
 
-/** Run `bin args`, forwarding each stdout line and reporting exit once. */
+/**
+ * Run `bin args`, forwarding each stdout line and reporting exit once. The
+ * child writes its stderr where this process does, unless `onStderr` is given:
+ * then each piece of it goes there instead, to be passed on or kept.
+ */
 export function startSidecar(
   bin: string,
   args: string[],
   onLine: (line: string) => void,
   onExit: (code: number | null, error?: string) => void,
+  onStderr?: (text: string) => void,
 ): SidecarHandle {
-  const child: ChildProcess = spawn(bin, args, { stdio: ["pipe", "pipe", "inherit"] });
+  const child: ChildProcess = spawn(bin, args, { stdio: ["pipe", "pipe", onStderr ? "pipe" : "inherit"] });
+  if (onStderr) {
+    const stderr = new StringDecoder("utf8");
+    child.stderr!.on("data", (d: Buffer) => onStderr(stderr.write(d)));
+  }
   let exited = false;
   const exit = (code: number | null, error?: string) => {
     if (exited) return;
